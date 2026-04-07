@@ -1,0 +1,223 @@
+---
+title: "Error Handling"
+description: "Throw typed errors from procedures and handle them consistently on the client and server."
+---
+
+When an error occurs in a procedure, tRPC serializes it and sends a structured response to the client. You can throw errors from any procedure or middleware using the `TRPCError` class, and you can handle all errors globally via the `onError` callback on your adapter.
+
+## The `TRPCError` class
+
+`TRPCError` extends the native `Error` class. Its constructor accepts a `code` (required), an optional `message`, and an optional `cause` to preserve the original stack trace.
+
+```typescript
+export class TRPCError extends Error {
+  public readonly code: TRPC_ERROR_CODE_KEY;
+
+  constructor(opts: {
+    message?: string;
+    code: TRPC_ERROR_CODE_KEY;
+    cause?: unknown;
+  });
+}
+```
+
+## Throwing errors in procedures
+
+```typescript server/server.ts
+import { initTRPC, TRPCError } from '@trpc/server';
+
+const t = initTRPC.create();
+
+const theError = new Error('something went wrong');
+
+const appRouter = t.router({
+  hello: t.procedure.query(() => {
+    throw new TRPCError({
+      code: 'INTERNAL_SERVER_ERROR',
+      message: 'An unexpected error occurred, please try again later.',
+      // optional: pass the original error to retain stack trace
+      cause: theError,
+    });
+  }),
+});
+```
+
+This results in the following response:
+
+```json
+{
+  "id": null,
+  "error": {
+    "message": "An unexpected error occurred, please try again later.",
+    "code": -32603,
+    "data": {
+      "code": "INTERNAL_SERVER_ERROR",
+      "httpStatus": 500,
+      "stack": "...",
+      "path": "hello"
+    }
+  }
+}
+```
+
+<Note>
+By default, `error.data.stack` is only included when `isDev` is `true`. `initTRPC.create()` sets `isDev` to `process.env.NODE_ENV !== 'production'` automatically. You can override this:
+
+```typescript
+const t = initTRPC.create({ isDev: false });
+```
+</Note>
+
+## Error codes
+
+Every `TRPCError` requires a `code`. The code determines the HTTP status code of the response.
+
+| Code | Description | HTTP status |
+|------|-------------|-------------|
+| `PARSE_ERROR` | Invalid JSON received by the server. | 400 |
+| `BAD_REQUEST` | Client error — the request is malformed or invalid. | 400 |
+| `UNAUTHORIZED` | Missing or invalid authentication credentials. | 401 |
+| `PAYMENT_REQUIRED` | Payment is required to access the resource. | 402 |
+| `FORBIDDEN` | Authenticated but not authorized to access the resource. | 403 |
+| `NOT_FOUND` | The requested resource does not exist. | 404 |
+| `METHOD_NOT_SUPPORTED` | The target resource does not support this method. | 405 |
+| `TIMEOUT` | The server would like to shut down this unused connection. | 408 |
+| `CONFLICT` | The request conflicts with the current state of the resource. | 409 |
+| `PRECONDITION_FAILED` | Access to the target resource has been denied. | 412 |
+| `PAYLOAD_TOO_LARGE` | The request entity is larger than server limits. | 413 |
+| `UNSUPPORTED_MEDIA_TYPE` | The request payload format is unsupported. | 415 |
+| `UNPROCESSABLE_CONTENT` | The server understands the request but cannot process it. | 422 |
+| `PRECONDITION_REQUIRED` | A required precondition header is missing. | 428 |
+| `TOO_MANY_REQUESTS` | Rate limit exceeded. | 429 |
+| `CLIENT_CLOSED_REQUEST` | The client closed the connection before the response was complete. | 499 |
+| `INTERNAL_SERVER_ERROR` | An unspecified server-side error. | 500 |
+| `NOT_IMPLEMENTED` | The server does not support the requested functionality. | 501 |
+| `BAD_GATEWAY` | The server received an invalid response from an upstream server. | 502 |
+| `SERVICE_UNAVAILABLE` | The server is not ready to handle the request. | 503 |
+| `GATEWAY_TIMEOUT` | The upstream server did not respond in time. | 504 |
+
+### Getting the HTTP status code
+
+Use `getHTTPStatusCodeFromError` to extract the numeric HTTP code from a `TRPCError`:
+
+```typescript
+import { TRPCError } from '@trpc/server';
+import { getHTTPStatusCodeFromError } from '@trpc/server/http';
+
+const error: TRPCError = new TRPCError({
+  code: 'BAD_REQUEST',
+  message: '"password" must be at least 4 characters',
+});
+
+if (error instanceof TRPCError) {
+  const httpCode = getHTTPStatusCodeFromError(error); // 400
+  console.log(httpCode);
+}
+```
+
+## Handling errors globally
+
+Every error that occurs in a procedure passes through the adapter's `onError` callback before being sent to the client. Use this for logging, alerting, or metrics.
+
+```typescript server/server.ts
+import { createHTTPServer } from '@trpc/server/adapters/standalone';
+import { appRouter } from './router';
+
+const server = createHTTPServer({
+  router: appRouter,
+  onError(opts) {
+    const { error, type, path, input, ctx, req } = opts;
+    console.error('Error:', error);
+    if (error.code === 'INTERNAL_SERVER_ERROR') {
+      // send to bug reporting
+    }
+  },
+});
+```
+
+The `onError` callback receives an object with the following shape:
+
+```typescript
+interface OnErrorOpts {
+  error: TRPCError;
+  type: 'query' | 'mutation' | 'subscription' | 'unknown';
+  path: string | undefined;
+  input: unknown;
+  ctx: unknown;
+  req: Request;
+}
+```
+
+<Note>
+`onError` is for **observing** errors (logging, reporting). To **modify** the error shape returned to the client, use [error formatting](https://trpc.io/docs/v11/error-formatting).
+</Note>
+
+## Error response format
+
+Here is an example error response caused by a failing input validation:
+
+```json
+{
+  "id": null,
+  "error": {
+    "message": "\"password\" must be at least 4 characters",
+    "code": -32600,
+    "data": {
+      "code": "BAD_REQUEST",
+      "httpStatus": 400,
+      "stack": "...",
+      "path": "user.changepassword"
+    }
+  }
+}
+```
+
+## Common error patterns
+
+<CodeGroup>
+
+```typescript authorization-check.ts
+import { TRPCError } from '@trpc/server';
+
+// In a middleware
+if (!ctx.user) {
+  throw new TRPCError({ code: 'UNAUTHORIZED' });
+}
+
+// In a procedure
+if (!ctx.user.isAdmin) {
+  throw new TRPCError({
+    code: 'FORBIDDEN',
+    message: 'Only admins can perform this action.',
+  });
+}
+```
+
+```typescript not-found.ts
+import { TRPCError } from '@trpc/server';
+
+const post = await db.post.findUnique({ where: { id: input.id } });
+
+if (!post) {
+  throw new TRPCError({
+    code: 'NOT_FOUND',
+    message: `No post with id '${input.id}'`,
+  });
+}
+```
+
+```typescript wrapping-external-error.ts
+import { TRPCError } from '@trpc/server';
+
+try {
+  await externalService.doSomething();
+} catch (cause) {
+  throw new TRPCError({
+    code: 'INTERNAL_SERVER_ERROR',
+    message: 'Failed to contact external service.',
+    cause, // preserves the original stack trace
+  });
+}
+```
+
+</CodeGroup>

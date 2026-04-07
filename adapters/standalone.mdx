@@ -1,0 +1,223 @@
+---
+title: "Standalone adapter"
+description: "Run tRPC on a plain Node.js HTTP server with createHTTPServer(). The simplest way to get started."
+---
+
+The Standalone adapter wraps Node.js's built-in `http` module to create a minimal tRPC HTTP server with no external dependencies beyond `@trpc/server`. It is the quickest way to get a tRPC server running, and it supports HTTP/2 and custom base paths.
+
+<Tip>
+If you're starting a new project or want a simple local development server, the Standalone adapter is the recommended starting point. Migrating to a different adapter later — such as Express or Fastify — only requires changing your server entry-point.
+</Tip>
+
+## Installation
+
+<Tabs>
+  <Tab title="npm">
+    ```bash
+    npm install @trpc/server zod
+    ```
+  </Tab>
+  <Tab title="yarn">
+    ```bash
+    yarn add @trpc/server zod
+    ```
+  </Tab>
+  <Tab title="pnpm">
+    ```bash
+    pnpm add @trpc/server zod
+    ```
+  </Tab>
+  <Tab title="bun">
+    ```bash
+    bun add @trpc/server zod
+    ```
+  </Tab>
+</Tabs>
+
+## Setup
+
+<Steps>
+  <Step title="Define your router">
+    ```ts title="appRouter.ts"
+    import { initTRPC } from '@trpc/server';
+    import { z } from 'zod';
+
+    export const t = initTRPC.create();
+
+    export const appRouter = t.router({
+      getUser: t.procedure.input(z.string()).query((opts) => {
+        return { id: opts.input, name: 'Bilbo' };
+      }),
+      createUser: t.procedure
+        .input(z.object({ name: z.string().min(5) }))
+        .mutation(async (opts) => {
+          // use your ORM of choice
+          return { id: '1', ...opts.input };
+        }),
+    });
+
+    export type AppRouter = typeof appRouter;
+    ```
+  </Step>
+
+  <Step title="Start the server">
+    `createHTTPServer()` returns a Node.js `http.Server` instance. Call `.listen()` to start it.
+
+    ```ts title="server.ts"
+    import { createHTTPServer } from '@trpc/server/adapters/standalone';
+    import { appRouter } from './appRouter';
+
+    createHTTPServer({
+      router: appRouter,
+      createContext() {
+        return {};
+      },
+    }).listen(2022);
+    ```
+  </Step>
+</Steps>
+
+## Options reference
+
+`createHTTPServer()` accepts `CreateHTTPHandlerOptions`:
+
+| Option | Type | Description |
+|---|---|---|
+| `router` | `AnyRouter` | Your tRPC app router. Required. |
+| `createContext` | `(opts: CreateHTTPContextOptions) => Context` | Called per request. Receives Node.js `req: IncomingMessage` and `res: ServerResponse`. |
+| `onError` | `(opts) => void` | Called when a procedure throws. |
+| `responseMeta` | `(opts) => ResponseMeta` | Customize response headers and status codes. |
+| `maxBodySize` | `number` | Maximum request body size in bytes. |
+| `middleware` | `ConnectMiddleware` | A single connect-compatible middleware to run before tRPC (e.g., `cors()`). |
+| `basePath` | `string` | Strip a prefix from request paths. Include the trailing slash (e.g., `'/trpc/'`). Defaults to `'/'`. |
+
+## Handling CORS
+
+The standalone server does not handle `OPTIONS` requests or add CORS headers by default. Use the [`cors`](https://www.npmjs.com/package/cors) package via the `middleware` option:
+
+```bash
+npm install cors
+npm install -D @types/cors
+```
+
+```ts title="server.ts"
+import { createHTTPServer } from '@trpc/server/adapters/standalone';
+import cors from 'cors';
+import { appRouter } from './appRouter';
+
+createHTTPServer({
+  middleware: cors(),
+  router: appRouter,
+  createContext() {
+    return {};
+  },
+}).listen(3333);
+```
+
+<Warning>
+The `middleware` option accepts only a single middleware function. If you need to compose multiple middlewares, consider using the [Express adapter](/adapters/express) or a composition library like [`connect`](https://github.com/senchalabs/connect).
+</Warning>
+
+## Custom base path
+
+Use `basePath` to mount tRPC under a URL prefix. The adapter strips the prefix before matching procedure paths:
+
+```ts title="server.ts"
+import { createHTTPServer } from '@trpc/server/adapters/standalone';
+import { appRouter } from './appRouter';
+
+createHTTPServer({
+  router: appRouter,
+  basePath: '/trpc/',
+  createContext() {
+    return {};
+  },
+}).listen(2022);
+```
+
+## Using createHTTPHandler directly
+
+`createHTTPServer` is a convenience wrapper around `createHTTPHandler`. If you need control over the Node.js `http.Server` — for instance to add WebSocket handling or custom routing — use `createHTTPHandler` directly:
+
+```ts title="server.ts"
+import { createServer } from 'http';
+import { createHTTPHandler } from '@trpc/server/adapters/standalone';
+import { appRouter } from './appRouter';
+
+const handler = createHTTPHandler({
+  router: appRouter,
+  createContext() {
+    return {};
+  },
+});
+
+createServer((req, res) => {
+  // custom routing logic before delegating to tRPC
+  handler(req, res);
+}).listen(3001);
+```
+
+### Custom base path with createHTTPHandler
+
+```ts title="server.ts"
+import { createServer } from 'http';
+import { createHTTPHandler } from '@trpc/server/adapters/standalone';
+import { appRouter } from './appRouter';
+
+const handler = createHTTPHandler({
+  router: appRouter,
+  basePath: '/trpc/',
+});
+
+createServer((req, res) => {
+  if (req.url?.startsWith('/trpc/')) {
+    return handler(req, res);
+  }
+
+  res.statusCode = 404;
+  res.end('Not Found');
+}).listen(3001);
+```
+
+## HTTP/2
+
+The Standalone adapter includes `createHTTP2Handler` for HTTP/2 support:
+
+```ts title="server.ts"
+import http2 from 'http2';
+import { createHTTP2Handler } from '@trpc/server/adapters/standalone';
+import { appRouter } from './_app';
+import { createContext } from './context';
+
+const handler = createHTTP2Handler({
+  router: appRouter,
+  createContext,
+});
+
+const server = http2.createSecureServer(
+  {
+    key: '...',
+    cert: '...',
+  },
+  (req, res) => {
+    handler(req, res);
+  },
+);
+
+server.listen(3001);
+```
+
+The `createContext` function for HTTP/2 receives `CreateHTTP2ContextOptions`:
+
+```ts title="context.ts"
+import type { CreateHTTP2ContextOptions } from '@trpc/server/adapters/standalone';
+
+export async function createContext(opts: CreateHTTP2ContextOptions) {
+  // opts.req: Http2ServerRequest
+  // opts.res: Http2ServerResponse
+  // opts.info: TRPCRequestInfo
+  return {};
+}
+
+export type Context = Awaited<ReturnType<typeof createContext>>;
+```

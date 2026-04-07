@@ -1,0 +1,281 @@
+---
+title: "React Query Integration"
+description: "The classic tRPC React Query integration using @trpc/react-query and createTRPCReact."
+---
+
+<Note>
+  This is the classic React Query integration. While still fully supported, new projects should use the [TanStack React Query integration](/client/tanstack-react-query) instead, which provides a more TanStack-native experience.
+</Note>
+
+`@trpc/react-query` is a thin wrapper around [@tanstack/react-query](https://tanstack.com/query/latest). It generates typed hooks from your `AppRouter` so you get autocomplete on inputs and correctly typed responses without writing any query keys manually.
+
+## Installation
+
+```bash
+npm install @trpc/server @trpc/client @trpc/react-query @tanstack/react-query
+```
+
+## Setup
+
+<Steps>
+  <Step title="Export your AppRouter type">
+    Export the `AppRouter` type from your server:
+
+    ```typescript
+    // server/router.ts
+    import { initTRPC } from '@trpc/server';
+    import { z } from 'zod';
+
+    const t = initTRPC.create();
+
+    const appRouter = t.router({
+      getUser: t.procedure.input(z.object({ id: z.string() })).query(() => ({ name: 'foo' })),
+      createUser: t.procedure.input(z.object({ name: z.string() })).mutation(() => 'bar'),
+    });
+
+    export type AppRouter = typeof appRouter;
+    ```
+  </Step>
+
+  <Step title="Create tRPC hooks">
+    Use `createTRPCReact` to generate a set of strongly-typed React hooks from your `AppRouter` type:
+
+    ```typescript
+    // utils/trpc.ts
+    import { createTRPCReact } from '@trpc/react-query';
+    import type { AppRouter } from '../server/router';
+
+    export const trpc = createTRPCReact<AppRouter>();
+    ```
+  </Step>
+
+  <Step title="Add providers">
+    Wrap your application with both the tRPC provider and React Query's `QueryClientProvider`. Create both clients inside `useState` to ensure SSR produces a unique client per request:
+
+    ```tsx
+    // App.tsx
+    import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+    import { httpBatchLink } from '@trpc/client';
+    import React, { useState } from 'react';
+    import { trpc } from './utils/trpc';
+
+    export function App() {
+      const [queryClient] = useState(() => new QueryClient());
+      const [trpcClient] = useState(() =>
+        trpc.createClient({
+          links: [
+            httpBatchLink({
+              url: 'http://localhost:3000/trpc',
+
+              // You can pass any HTTP headers you wish here
+              async headers() {
+                return {
+                  authorization: getAuthCookie(),
+                };
+              },
+            }),
+          ],
+        }),
+      );
+
+      return (
+        <trpc.Provider client={trpcClient} queryClient={queryClient}>
+          <QueryClientProvider client={queryClient}>
+            {/* Your app here */}
+          </QueryClientProvider>
+        </trpc.Provider>
+      );
+    }
+    ```
+
+    <Tip>If you already have a `QueryClient` in your app, reuse it — pass the same instance to both `trpc.Provider` and `QueryClientProvider`.</Tip>
+  </Step>
+
+  <Step title="Fetch data">
+    Use the generated hooks anywhere in your component tree:
+
+    ```tsx
+    // pages/IndexPage.tsx
+    import { trpc } from '../utils/trpc';
+
+    export default function IndexPage() {
+      const userQuery = trpc.getUser.useQuery({ id: 'id_bilbo' });
+      const userCreator = trpc.createUser.useMutation();
+
+      return (
+        <div>
+          <p>{userQuery.data?.name}</p>
+
+          <button onClick={() => userCreator.mutate({ name: 'Frodo' })}>
+            Create Frodo
+          </button>
+        </div>
+      );
+    }
+    ```
+  </Step>
+</Steps>
+
+## Hooks
+
+### `useQuery`
+
+The primary hook for fetching data. The input is fully typed based on your backend's `input` schema, and the returned `data` is typed to match your procedure's output.
+
+```tsx
+import { trpc } from '../utils/trpc';
+
+export function MyComponent() {
+  // input is optional, so we don't have to pass a second argument
+  const helloNoArgs = trpc.hello.useQuery();
+  const helloWithArgs = trpc.hello.useQuery({ text: 'client' });
+
+  return (
+    <div>
+      <ul>
+        <li>
+          helloNoArgs ({helloNoArgs.status}):{' '}
+          <pre>{JSON.stringify(helloNoArgs.data, null, 2)}</pre>
+        </li>
+        <li>
+          helloWithArgs ({helloWithArgs.status}):{' '}
+          <pre>{JSON.stringify(helloWithArgs.data, null, 2)}</pre>
+        </li>
+      </ul>
+    </div>
+  );
+}
+```
+
+In addition to all standard [TanStack Query options](https://tanstack.com/query/v5/docs/framework/react/guides/queries), `useQuery` accepts a `trpc` option object:
+
+| Option | Type | Description |
+|--------|------|-------------|
+| `trpc.ssr` | `boolean` | Override SSR for this query. Only works to disable SSR when global SSR is enabled. |
+| `trpc.abortOnUnmount` | `boolean` | Abort the request when the component unmounts. |
+| `trpc.context` | `Record<string, unknown>` | Extra metadata passed to [links](/client/links). |
+
+### `useMutation`
+
+Call mutations and track their state. Works identically to TanStack Query's `useMutation`:
+
+```tsx
+import { trpc } from '../utils/trpc';
+
+export function MyComponent() {
+  const mutation = trpc.login.useMutation();
+
+  const handleLogin = () => {
+    mutation.mutate({ name: 'John Doe' });
+  };
+
+  return (
+    <div>
+      <h1>Login Form</h1>
+      <button onClick={handleLogin} disabled={mutation.isPending}>
+        Login
+      </button>
+
+      {mutation.error && <p>Something went wrong! {mutation.error.message}</p>}
+    </div>
+  );
+}
+```
+
+### `useInfiniteQuery`
+
+Fetch paginated data. Works with any procedure that accepts a `cursor` input:
+
+```tsx
+import { trpc } from '../utils/trpc';
+
+export function PostList() {
+  const postsQuery = trpc.post.list.useInfiniteQuery(
+    { limit: 10 },
+    {
+      getNextPageParam: (lastPage) => lastPage.nextCursor,
+    },
+  );
+
+  return (
+    <div>
+      {postsQuery.data?.pages.map((page) =>
+        page.items.map((post) => <div key={post.id}>{post.title}</div>),
+      )}
+      <button
+        onClick={() => postsQuery.fetchNextPage()}
+        disabled={!postsQuery.hasNextPage || postsQuery.isFetchingNextPage}
+      >
+        Load more
+      </button>
+    </div>
+  );
+}
+```
+
+### `useSubscription`
+
+Subscribe to real-time data from a subscription procedure. Requires either `httpSubscriptionLink` or `wsLink` in your client's link chain.
+
+```tsx
+import { trpc } from '../utils/trpc';
+
+export function PostFeed() {
+  trpc.post.onPostAdd.useSubscription(
+    { authorId: 'author_1' },
+    {
+      onData(post) {
+        console.log('new post:', post);
+      },
+      onError(err) {
+        console.error('subscription error:', err);
+      },
+    },
+  );
+
+  return <div>Listening for new posts...</div>;
+}
+```
+
+## `useUtils`
+
+`useUtils` returns a utilities object for interacting with the React Query cache — prefetching, invalidation, and manual cache updates. It replaces the deprecated `useContext`.
+
+```tsx
+import { trpc } from '../utils/trpc';
+
+export function CreatePost() {
+  const utils = trpc.useUtils();
+
+  const createPost = trpc.post.create.useMutation({
+    async onSuccess() {
+      // Invalidate and refetch all post queries after a successful mutation
+      await utils.post.list.invalidate();
+    },
+  });
+
+  return (
+    <button onClick={() => createPost.mutate({ title: 'New post', text: 'Content' })}>
+      Create post
+    </button>
+  );
+}
+```
+
+Common utilities available on `useUtils()`:
+
+| Method | Description |
+|--------|-------------|
+| `invalidate(input?, opts?)` | Mark matching queries as stale, triggering a background refetch. |
+| `refetch(input?, opts?)` | Immediately refetch matching queries. |
+| `prefetch(input, opts?)` | Fetch and cache a query without subscribing to it. |
+| `setData(input, updater)` | Update cached data for a query directly. |
+| `getData(input)` | Read the currently cached data for a query. |
+| `cancel(input?)` | Cancel in-flight queries. |
+
+## Differences from vanilla React Query
+
+The `@trpc/react-query` integration abstracts a few aspects of React Query:
+
+- **Query keys** are generated automatically from the procedure path and input. If you need the raw query key, use the `getQueryKey` helper available on the `useUtils()` hook.
+- **Types flow end-to-end** — the types in your tRPC backend drive the types in your React Query hooks, so `data`, `error`, and `variables` are all inferred correctly.

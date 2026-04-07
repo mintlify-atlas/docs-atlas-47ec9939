@@ -1,0 +1,268 @@
+---
+title: "Migrating from v10 to v11"
+description: "A guide to the breaking changes introduced in tRPC v11 and how to update your codebase."
+---
+
+<Tip>
+  For most users, the migration is quick. Follow the three steps below first, then refer to the full changelog for anything else.
+</Tip>
+
+## Quick migration (3 steps)
+
+<Steps>
+
+<Step title="Install new versions">
+
+<Tabs>
+  <Tab title="npm">
+    ```bash
+    npm install @trpc/server@^11 @trpc/client@^11 @trpc/react-query@^11 @trpc/next@^11 @tanstack/react-query@^5 @tanstack/react-query-devtools@^5
+    ```
+  </Tab>
+  <Tab title="yarn">
+    ```bash
+    yarn add @trpc/server@^11 @trpc/client@^11 @trpc/react-query@^11 @trpc/next@^11 @tanstack/react-query@^5 @tanstack/react-query-devtools@^5
+    ```
+  </Tab>
+  <Tab title="pnpm">
+    ```bash
+    pnpm add @trpc/server@^11 @trpc/client@^11 @trpc/react-query@^11 @trpc/next@^11 @tanstack/react-query@^5 @tanstack/react-query-devtools@^5
+    ```
+  </Tab>
+</Tabs>
+
+</Step>
+
+<Step title="Move transformers to links (if you use transformers)">
+
+In v11, data transformers are configured on each link rather than at the tRPC client initialization level.
+
+Add `transformer: superjson` to every HTTP link:
+
+```ts
+import { httpBatchLink } from '@trpc/client';
+import superjson from 'superjson';
+
+httpBatchLink({
+  url: '/api/trpc',
+  transformer: superjson, // add this
+});
+```
+
+If you use `@trpc/next`, also add it to `createTRPCNext`:
+
+```ts
+import { createTRPCNext } from '@trpc/next';
+import superjson from 'superjson';
+
+createTRPCNext<AppRouter>({
+  transformer: superjson, // add this
+  // [..]
+});
+```
+
+TypeScript will guide you through this change with type errors.
+
+</Step>
+
+<Step title="Update React Query usage">
+
+React Query v5 is now required. The main change is that `isLoading` has been renamed to `isPending` in many places.
+
+See the full [TanStack Query v5 migration guide](https://tanstack.com/query/v5/docs/framework/react/guides/migrating-to-v5) for the complete list of changes.
+
+</Step>
+
+</Steps>
+
+## Full changelog
+
+### Breaking changes
+
+<AccordionGroup>
+
+<Accordion title="Transformers moved to links">
+  Data transformers are now configured per-link instead of at the tRPC client or `@trpc/next` level.
+
+  **Before (v10):**
+  ```ts
+  createTRPCClient<AppRouter>({
+    transformer: superjson,
+    links: [httpBatchLink({ url: '/api/trpc' })],
+  });
+  ```
+
+  **After (v11):**
+  ```ts
+  createTRPCClient<AppRouter>({
+    links: [
+      httpBatchLink({
+        url: '/api/trpc',
+        transformer: superjson, // moved here
+      }),
+    ],
+  });
+  ```
+</Accordion>
+
+<Accordion title="React Query peer dependency is now v5">
+  `@tanstack/react-query` v5 is required. The main breaking change is renaming `isLoading` to `isPending` on query results.
+
+  ```ts
+  // Before
+  const { isLoading } = trpc.hello.useQuery();
+
+  // After
+  const { isPending } = trpc.hello.useQuery();
+  ```
+
+  See the full [TanStack Query v5 migration guide](https://tanstack.com/query/v5/docs/framework/react/guides/migrating-to-v5).
+</Accordion>
+
+<Accordion title="interop mode removed">
+  The `interop()` compatibility layer for v9 routers has been removed. If you relied on `.interop()` to run v9 procedures alongside v10, you must fully migrate those procedures to the v10/v11 style.
+
+  See the [v9 to v10 migration guide](https://trpc.io/docs/migrate-from-v9-to-v10) for procedure migration patterns.
+</Accordion>
+
+<Accordion title="createTRPCClient renamed (createTRPCProxyClient deprecated)">
+  `createTRPCProxyClient` (introduced in v10) has been renamed back to `createTRPCClient`. The old name still works but is deprecated.
+
+  ```ts
+  // Before (v10)
+  import { createTRPCProxyClient } from '@trpc/client';
+
+  // After (v11)
+  import { createTRPCClient } from '@trpc/client';
+  ```
+</Accordion>
+
+<Accordion title="SSG helpers renamed">
+  `createProxySSGHelpers` has been renamed to `createSSGHelpers`. The old name is aliased for backwards compatibility but deprecated.
+
+  ```ts
+  // Before (v10)
+  import { createProxySSGHelpers } from '@trpc/react-query/ssg';
+
+  // After (v11)
+  import { createServerSideHelpers } from '@trpc/react-query/server';
+  ```
+</Accordion>
+
+<Accordion title="@trpc/next SSR now requires ssrPrepass">
+  When using `ssr: true` with `@trpc/next`, you must explicitly import and pass `ssrPrepass` from `@trpc/next/ssrPrepass`. This avoids bundling `react-dom` when SSR is not in use.
+
+  ```ts
+  import { createTRPCNext } from '@trpc/next';
+  import { ssrPrepass } from '@trpc/next/ssrPrepass';
+
+  export const trpc = createTRPCNext<AppRouter>({
+    ssr: true,
+    ssrPrepass, // required in v11
+    config() { /* ... */ },
+  });
+  ```
+</Accordion>
+
+<Accordion title="React 18.2.0+ and Node.js 18+ required">
+  tRPC v11 adds usage of `FormData`, `File`, `Blob`, and `ReadableStream`. Node.js 18 is the minimum supported version, and React 18.2.0 or higher is required on the client.
+</Accordion>
+
+<Accordion title="TypeScript 5.7.2+ required">
+  tRPC v11 requires TypeScript 5.7.2 or higher. If you install tRPC with an unsupported version you will receive a peer dependency error.
+
+  If your editor is showing `any` types, ensure it is using the TypeScript version from your project's `node_modules`:
+
+  ```json title=".vscode/settings.json"
+  {
+    "typescript.tsdk": "node_modules/typescript/lib",
+    "typescript.enablePromptUseWorkspaceTsdk": true
+  }
+  ```
+</Accordion>
+
+</AccordionGroup>
+
+### New features (non-breaking)
+
+<AccordionGroup>
+
+<Accordion title="New TanStack React Query integration">
+  A new `@trpc/tanstack-react-query` package is available for projects using the App Router. It uses `createTRPCContext` and `createTRPCOptionsProxy` for a more flexible setup that works natively with React Server Components.
+
+  See the [App Router setup guide](/integrations/nextjs-app-router) for full details.
+</Accordion>
+
+<Accordion title="Server-Sent Events (SSE) for subscriptions">
+  tRPC now supports SSE for subscriptions via `httpSubscriptionLink`. You no longer need a WebSocket server for real-time updates — SSE clients automatically reconnect and resume on connection loss.
+</Accordion>
+
+<Accordion title="Streaming responses over HTTP">
+  Queries and mutations can now return `AsyncGenerator`s with `yield`, enabling streaming responses via `httpBatchStreamLink` without WebSockets.
+</Accordion>
+
+<Accordion title="Stopping subscriptions from the server">
+  Subscription generators can now return early to stop the subscription on the client and trigger the `onComplete` callback.
+
+  ```ts
+  sub: publicProcedure.subscription(async function* (opts) {
+    for await (const data of on(ee, 'data', { signal: opts.signal })) {
+      const num = data[0] as number | undefined;
+      if (num === undefined) {
+        return; // stops subscription on the client
+      }
+      yield num;
+    }
+  }),
+  ```
+</Accordion>
+
+<Accordion title="Lazy-loading routers">
+  Routers can now be lazy-loaded with dynamic imports, reducing startup time in large applications.
+</Accordion>
+
+<Accordion title="Bi-directional infinite queries">
+  `useInfiniteQuery` now supports bi-directional pagination.
+</Accordion>
+
+<Accordion title="Short-hand router definitions">
+  Sub-routers can now be defined as plain objects without calling `t.router()`:
+
+  ```ts
+  const appRouter = router({
+    nested1: {
+      proc: publicProcedure.query(() => '...'),
+    },
+    // Equivalent to:
+    nested2: router({
+      proc: publicProcedure.query(() => '...'),
+    }),
+  });
+  ```
+</Accordion>
+
+<Accordion title="retryLink">
+  A new `retryLink` is available that allows you to retry failed operations with configurable backoff.
+</Accordion>
+
+</AccordionGroup>
+
+### Rarely breaking changes
+
+These changes are unlikely to affect you unless your code directly uses the affected internals.
+
+- `rawInput` in middleware is now `getRawInput` — a function rather than a value
+- `resolveHTTPRequest` replaced by `resolveRequest` which uses the Fetch API `Request`/`Response`
+- `TRPCRequestInfo` updated — inputs are now materialised lazily; access via `info.calls[index].getRawInput()`
+- `TRPCProcedureOptions` moved from `@trpc/server` to `@trpc/client`
+- `inferHandlerInput<T>` and `ProcedureArgs<T>` deleted — use `inferProcedureInput<T>` instead
+- All experimental formdata APIs replaced — see `examples/next-formdata` for the new approach
+- Subscription output type changed to `AsyncGenerator` — use `inferAsyncIterableYield<TOutput>` to extract the yield type
+
+## Resources
+
+- [Official migration blog post](https://trpc.io/blog/introducing-tanstack-react-query-client)
+- [TanStack Query v5 migration guide](https://tanstack.com/query/v5/docs/framework/react/guides/migrating-to-v5)
+- [v9 to v10 migration guide](https://trpc.io/docs/migrate-from-v9-to-v10)
+- [GitHub Discussions](https://github.com/trpc/trpc/discussions)
+- [Discord](https://trpc.io/discord)

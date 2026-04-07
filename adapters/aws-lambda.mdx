@@ -1,0 +1,202 @@
+---
+title: "AWS Lambda adapter"
+description: "Deploy tRPC on AWS Lambda behind API Gateway v1, API Gateway v2, or a Lambda Function URL, with optional response streaming."
+---
+
+The AWS Lambda adapter lets you run your tRPC router as a Lambda function handler. It supports all three Lambda invocation surfaces:
+
+- **API Gateway REST API** (payload format v1.0)
+- **API Gateway HTTP API** (payload format v2.0)
+- **Lambda Function URLs**
+
+<Note>
+`httpBatchLink` requires all procedures to be reachable from a single API Gateway resource (e.g., `/{proxy+}`). If you prefer a resource per procedure, use `httpLink` instead. See [this issue](https://github.com/trpc/trpc/issues/5738#issuecomment-2130001522) for details.
+</Note>
+
+## Installation
+
+<Tabs>
+  <Tab title="npm">
+    ```bash
+    npm install @trpc/server zod
+    npm install -D @types/aws-lambda
+    ```
+  </Tab>
+  <Tab title="yarn">
+    ```bash
+    yarn add @trpc/server zod
+    yarn add -D @types/aws-lambda
+    ```
+  </Tab>
+  <Tab title="pnpm">
+    ```bash
+    pnpm add @trpc/server zod
+    pnpm add -D @types/aws-lambda
+    ```
+  </Tab>
+  <Tab title="bun">
+    ```bash
+    bun add @trpc/server zod
+    bun add -D @types/aws-lambda
+    ```
+  </Tab>
+</Tabs>
+
+## Setup
+
+<Steps>
+  <Step title="Create a tRPC router">
+    ```ts title="src/router.ts"
+    import { initTRPC } from '@trpc/server';
+    import { z } from 'zod';
+
+    export const t = initTRPC.create();
+
+    const appRouter = t.router({
+      getUser: t.procedure.input(z.string()).query((opts) => {
+        opts.input; // string
+        return { id: opts.input, name: 'Bilbo' };
+      }),
+    });
+
+    export type AppRouter = typeof appRouter;
+    ```
+  </Step>
+
+  <Step title="Create the Lambda handler">
+    Wrap your router with `awsLambdaRequestHandler()` and export it as the Lambda handler:
+
+    ```ts title="src/handler.ts"
+    import type { APIGatewayProxyEventV2 } from 'aws-lambda';
+    import type { CreateAWSLambdaContextOptions } from '@trpc/server/adapters/aws-lambda';
+    import { awsLambdaRequestHandler } from '@trpc/server/adapters/aws-lambda';
+    import { appRouter } from './router';
+
+    // createContext is called on every request
+    const createContext = ({
+      event,
+      context,
+    }: CreateAWSLambdaContextOptions<APIGatewayProxyEventV2>) => ({
+      // build your context here
+    });
+
+    type Context = Awaited<ReturnType<typeof createContext>>;
+
+    export const handler = awsLambdaRequestHandler({
+      router: appRouter,
+      createContext,
+    });
+    ```
+
+    Deploy and invoke via your API Gateway URL:
+
+    | Procedure | HTTP request |
+    |---|---|
+    | `getUser` | `GET https://<api-id>.execute-api.<region>.amazonaws.com/getUser?input="userId"` |
+  </Step>
+</Steps>
+
+## Options reference
+
+| Option | Type | Description |
+|---|---|---|
+| `router` | `AnyRouter` | Your tRPC app router. Required. |
+| `createContext` | `(opts: CreateAWSLambdaContextOptions<TEvent>) => Context` | Called per request. Receives `event`, `context` (Lambda context), and `info`. |
+| `onError` | `(opts) => void` | Called when a procedure throws. The `req` property is the raw Lambda event. |
+| `responseMeta` | `(opts) => { status?, headers? }` | Customize response status and headers. |
+
+The `CreateAWSLambdaContextOptions` type is generic over the event type:
+
+```ts
+type CreateAWSLambdaContextOptions<TEvent extends LambdaEvent> = {
+  event: TEvent;
+  context: APIGWContext;
+  info: TRPCRequestInfo;
+};
+```
+
+## API Gateway payload format versions
+
+API Gateway can send events in two formats. REST APIs always use v1.0; HTTP APIs can use either.
+
+<Tabs>
+  <Tab title="v2.0 (HTTP API, recommended)">
+    ```ts title="src/handler.ts"
+    import type { APIGatewayProxyEventV2 } from 'aws-lambda';
+    import type { CreateAWSLambdaContextOptions } from '@trpc/server/adapters/aws-lambda';
+    import { awsLambdaRequestHandler } from '@trpc/server/adapters/aws-lambda';
+    import { appRouter } from './router';
+
+    const createContext = ({
+      event,
+      context,
+    }: CreateAWSLambdaContextOptions<APIGatewayProxyEventV2>) => ({});
+
+    export const handler = awsLambdaRequestHandler({
+      router: appRouter,
+      createContext,
+    });
+    ```
+  </Tab>
+  <Tab title="v1.0 (REST API)">
+    ```ts title="src/handler.ts"
+    import type { APIGatewayProxyEvent } from 'aws-lambda';
+    import type { CreateAWSLambdaContextOptions } from '@trpc/server/adapters/aws-lambda';
+    import { awsLambdaRequestHandler } from '@trpc/server/adapters/aws-lambda';
+    import { appRouter } from './router';
+
+    const createContext = ({
+      event,
+      context,
+    }: CreateAWSLambdaContextOptions<APIGatewayProxyEvent>) => ({});
+
+    export const handler = awsLambdaRequestHandler({
+      router: appRouter,
+      createContext,
+    });
+    ```
+  </Tab>
+</Tabs>
+
+The adapter automatically detects the format version from the event's `version` property. If `version` is absent, it defaults to `1.0`.
+
+## Response streaming
+
+AWS Lambda supports streaming responses for Lambda Function URLs and API Gateway REST APIs. Use `awsLambdaStreamingRequestHandler()` and wrap it with `awslambda.streamifyResponse()`:
+
+```ts title="src/handler.ts"
+/// <reference types="aws-lambda" />
+import type { APIGatewayProxyEventV2 } from 'aws-lambda';
+import type { CreateAWSLambdaContextOptions } from '@trpc/server/adapters/aws-lambda';
+import { awsLambdaStreamingRequestHandler } from '@trpc/server/adapters/aws-lambda';
+import { initTRPC } from '@trpc/server';
+
+const t = initTRPC.create();
+
+const appRouter = t.router({
+  iterable: t.procedure.query(async function* () {
+    for (let i = 0; i < 10; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      yield i;
+    }
+  }),
+});
+
+const createContext = ({
+  event,
+  context,
+}: CreateAWSLambdaContextOptions<APIGatewayProxyEventV2>) => ({});
+
+export const handler = awslambda.streamifyResponse(
+  awsLambdaStreamingRequestHandler({
+    router: appRouter,
+    createContext,
+  }),
+);
+```
+
+<Note>
+The `awslambda` global namespace is provided automatically by the Lambda runtime. Import `@types/aws-lambda` to augment it in TypeScript. Response streaming requires configuring your API Gateway integration with `responseTransferMode: STREAM` for REST APIs.
+</Note>
+
+The streaming handler signature differs from the standard handler: it receives `event`, `responseStream`, and `context`. The `awslambda.streamifyResponse()` decorator signals to the Lambda runtime that your function will stream its response.

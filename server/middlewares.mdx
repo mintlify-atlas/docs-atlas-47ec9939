@@ -1,0 +1,266 @@
+---
+title: "Middlewares"
+description: "Intercept, authorize, and enrich procedure calls with reusable middleware functions."
+---
+
+Middleware wraps procedure invocations. Every middleware receives the same `opts` object as a procedure resolver and **must** call `opts.next()` and return its result, unless it throws.
+
+## Creating middleware with `t.middleware()`
+
+Use `t.middleware()` to create a standalone, typed middleware builder bound to your tRPC instance:
+
+```typescript server/trpc.ts
+import { initTRPC } from '@trpc/server';
+
+const t = initTRPC.create();
+
+const fooMiddleware = t.middleware((opts) => {
+  return opts.next({
+    ctx: {
+      foo: 'foo' as const,
+    },
+  });
+});
+```
+
+## Attaching middleware to a procedure with `.use()`
+
+Pass a middleware (or an inline function) to `.use()` on any procedure builder:
+
+```typescript server/trpc.ts
+import { TRPCError, initTRPC } from '@trpc/server';
+
+interface Context {
+  user?: {
+    id: string;
+    isAdmin: boolean;
+  };
+}
+
+const t = initTRPC.context<Context>().create();
+export const publicProcedure = t.procedure;
+export const router = t.router;
+
+export const adminProcedure = publicProcedure.use(async (opts) => {
+  const { ctx } = opts;
+  if (!ctx.user?.isAdmin) {
+    throw new TRPCError({ code: 'UNAUTHORIZED' });
+  }
+  return opts.next({
+    ctx: {
+      user: ctx.user,
+    },
+  });
+});
+```
+
+```typescript server/_app.ts
+import { adminProcedure, publicProcedure, router } from './trpc';
+
+const adminRouter = router({
+  secretPlace: adminProcedure.query(() => 'a key'),
+});
+
+export const appRouter = router({
+  foo: publicProcedure.query(() => 'bar'),
+  admin: adminRouter,
+});
+```
+
+## Accessing and modifying context
+
+Middleware receives the current `ctx` and can pass a modified version to downstream middleware and the resolver by calling `opts.next({ ctx: { ... } })`. The new properties are **merged** into the existing context, so you only need to specify what changes.
+
+```typescript
+import { initTRPC, TRPCError } from '@trpc/server';
+
+type Context = {
+  user?: {
+    id: string;
+  };
+};
+
+const t = initTRPC.context<Context>().create();
+const publicProcedure = t.procedure;
+
+const protectedProcedure = publicProcedure.use(async function isAuthed(opts) {
+  const { ctx } = opts;
+  // `ctx.user` is nullable
+  if (!ctx.user) {
+    throw new TRPCError({ code: 'UNAUTHORIZED' });
+  }
+
+  return opts.next({
+    ctx: {
+      // ✅ user value is known to be non-null now
+      user: ctx.user,
+    },
+  });
+});
+
+protectedProcedure.query((opts) => {
+  const { ctx } = opts;
+  return ctx.user; // { id: string } — non-nullable
+});
+```
+
+## Logging middleware
+
+Middleware has access to `opts.path`, `opts.type`, and the result object. This makes it straightforward to add timing logs:
+
+```typescript server/trpc.ts
+import { initTRPC } from '@trpc/server';
+
+const t = initTRPC.create();
+
+export const publicProcedure = t.procedure;
+export const router = t.router;
+
+export const loggedProcedure = publicProcedure.use(async (opts) => {
+  const start = Date.now();
+
+  const result = await opts.next();
+
+  const durationMs = Date.now() - start;
+  const meta = { path: opts.path, type: opts.type, durationMs };
+
+  result.ok
+    ? console.log('OK request timing:', meta)
+    : console.error('Non-OK request timing', meta);
+
+  return result;
+});
+```
+
+```typescript server/_app.ts
+import { loggedProcedure, router } from './trpc';
+
+export const appRouter = router({
+  foo: loggedProcedure.query(() => 'bar'),
+  abc: loggedProcedure.query(() => 'def'),
+});
+```
+
+## Chaining multiple middlewares
+
+Middleware added with `.use()` runs in the order it is chained. Each middleware receives the context as modified by all previous middlewares in the chain.
+
+```typescript
+import { initTRPC, TRPCError } from '@trpc/server';
+
+const t = initTRPC.create();
+const publicProcedure = t.procedure;
+
+const withUser = publicProcedure.use((opts) =>
+  opts.next({ ctx: { user: { id: 'u1' } } }),
+);
+
+const withOrg = withUser.use((opts) => {
+  // opts.ctx.user is available here because withUser ran first
+  return opts.next({ ctx: { orgId: 'org1' } });
+});
+
+withOrg.query((opts) => {
+  return { userId: opts.ctx.user.id, orgId: opts.ctx.orgId };
+});
+```
+
+## Extending middlewares with `.unstable_pipe()`
+
+`t.middleware()` returns a `MiddlewareBuilder` with an `unstable_pipe()` method that composes two middleware builders in a type-safe way:
+
+```typescript
+import { initTRPC, TRPCError } from '@trpc/server';
+
+const t = initTRPC.create();
+const publicProcedure = t.procedure;
+const middleware = t.middleware;
+
+const fooMiddleware = t.middleware((opts) => {
+  return opts.next({
+    ctx: {
+      foo: 'foo' as const,
+    },
+  });
+});
+
+const barMiddleware = fooMiddleware.unstable_pipe((opts) => {
+  const { ctx } = opts;
+  ctx.foo; // 'foo' — typed from fooMiddleware
+  return opts.next({
+    ctx: {
+      bar: 'bar' as const,
+    },
+  });
+});
+
+const barProcedure = publicProcedure.use(barMiddleware);
+barProcedure.query((opts) => {
+  const { ctx } = opts;
+  return ctx.bar; // 'bar' — typed
+});
+```
+
+<Warning>
+The order in which you pipe middlewares matters. The context produced by the first middleware must be compatible with the context expected by the second. Piping in the wrong direction results in a TypeScript error.
+</Warning>
+
+## Reusable plugins with `.concat()`
+
+`.concat()` lets you combine a partial procedure builder (defined independently, possibly in a library) into any procedure that has a compatible context and metadata shape:
+
+```typescript myPlugin.ts
+import { initTRPC } from '@trpc/server';
+
+export function createMyPlugin() {
+  const t = initTRPC
+    .context<{
+      // the procedure using the plugin will need to extend this context
+    }>()
+    .meta<{
+      // the base initTRPC-object of the application needs to extend this meta
+    }>()
+    .create();
+
+  return {
+    pluginProc: t.procedure.use((opts) => {
+      return opts.next({
+        ctx: {
+          fromPlugin: 'hello from myPlugin' as const,
+        },
+      });
+    }),
+  };
+}
+```
+
+```typescript app.ts
+import { createMyPlugin } from './myPlugin';
+import { initTRPC } from '@trpc/server';
+
+const t = initTRPC.context<{}>().create();
+
+export const publicProcedure = t.procedure;
+export const router = t.router;
+
+const plugin = createMyPlugin();
+
+// Attach the plugin's procedure builder to your own procedure
+const procedureWithPlugin = publicProcedure
+  .concat(plugin.pluginProc)
+  .use((opts) => {
+    const { ctx } = opts;
+    // ctx.fromPlugin is available here
+    return opts.next();
+  });
+
+export const appRouter = router({
+  hello: procedureWithPlugin.query((opts) => {
+    return opts.ctx.fromPlugin; // 'hello from myPlugin'
+  }),
+});
+```
+
+<Tip>
+Prefer `.concat()` over `experimental_standaloneMiddleware` for new code. `experimental_standaloneMiddleware` has been deprecated in favor of `.concat()`.
+</Tip>

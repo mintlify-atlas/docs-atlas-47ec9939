@@ -1,0 +1,159 @@
+---
+title: "Data Transformers"
+description: "Serialize and deserialize rich data types like Date, Map, Set, and BigInt transparently over the wire."
+---
+
+JSON only supports strings, numbers, booleans, arrays, and plain objects. Types like `Date`, `Map`, `Set`, `BigInt`, and `undefined` are lost or mangled during serialization. Data transformers solve this by running a serialization step before data leaves the sender and a deserialization step before it reaches the receiver — on both the server and the client.
+
+<Warning>
+  Both the server and the client **must** use the same transformer. A mismatch will produce garbled data or runtime errors.
+</Warning>
+
+## Using SuperJSON
+
+[SuperJSON](https://github.com/blitz-js/superjson) is the most common choice. It handles `Date`, `Map`, `Set`, `BigInt`, `RegExp`, `undefined`, and more while keeping a human-readable JSON wire format.
+
+<Steps>
+  <Step title="Install SuperJSON">
+    ```bash
+    yarn add superjson
+    ```
+  </Step>
+
+  <Step title="Add to initTRPC">
+    Pass the transformer when initializing tRPC on the server:
+
+    ```typescript server/routers/_app.ts
+    import { initTRPC } from '@trpc/server';
+    import superjson from 'superjson';
+
+    export const t = initTRPC.create({
+      transformer: superjson,
+    });
+    ```
+  </Step>
+
+  <Step title="Add to your client link">
+    TypeScript will guide you to every place that needs the transformer as soon as you add it to `initTRPC`.
+
+    ```typescript src/app/_trpc/client.ts
+    import { createTRPCClient, httpLink } from '@trpc/client';
+    import type { AppRouter } from './server';
+    import superjson from 'superjson';
+
+    export const client = createTRPCClient<AppRouter>({
+      links: [
+        httpLink({
+          url: 'http://localhost:3000',
+          transformer: superjson,
+        }),
+      ],
+    });
+    ```
+  </Step>
+</Steps>
+
+With this setup you can return a `Date` directly from a procedure and it arrives on the client as a real `Date` object — no manual `new Date(string)` conversion needed.
+
+## Using devalue
+
+[devalue](https://github.com/Rich-Harris/devalue) focuses on performance and compact payloads. The wire format is less human-readable than SuperJSON but it mitigates XSS when used with its `parse`/`stringify` API.
+
+<Steps>
+  <Step title="Install devalue">
+    ```bash
+    yarn add devalue
+    ```
+  </Step>
+
+  <Step title="Create a shared transformer">
+    ```typescript utils/trpc.ts
+    import { parse, stringify } from 'devalue';
+
+    export const transformer = {
+      deserialize: (object: any) => parse(object),
+      serialize: (object: any) => stringify(object),
+    };
+    ```
+  </Step>
+
+  <Step title="Add to initTRPC">
+    ```typescript server/routers/_app.ts
+    import { initTRPC } from '@trpc/server';
+    import { transformer } from '../../utils/trpc';
+
+    export const t = initTRPC.create({
+      transformer,
+    });
+    ```
+  </Step>
+
+  <Step title="Add to your client link">
+    ```typescript src/app/_trpc/client.ts
+    import { createTRPCClient, httpLink } from '@trpc/client';
+    import type { AppRouter } from './server/routers/_app';
+    import { transformer } from './utils/trpc';
+
+    export const client = createTRPCClient<AppRouter>({
+      links: [
+        httpLink({
+          url: 'http://localhost:3000',
+          transformer,
+        }),
+      ],
+    });
+    ```
+  </Step>
+</Steps>
+
+## Split input / output transformers
+
+If you need different behavior for data going to the server versus data coming back from the server — for example for performance reasons — you can supply separate transformers for each direction via the `CombinedDataTransformer` interface.
+
+```typescript
+export interface DataTransformer {
+  serialize(object: any): any;
+  deserialize(object: any): any;
+}
+
+interface InputDataTransformer extends DataTransformer {
+  /**
+   * This function runs **on the client** before sending the data to the server.
+   */
+  serialize(object: any): any;
+  /**
+   * This function runs **on the server** to transform the data before it is passed to the resolver
+   */
+  deserialize(object: any): any;
+}
+
+interface OutputDataTransformer extends DataTransformer {
+  /**
+   * This function runs **on the server** before sending the data to the client.
+   */
+  serialize(object: any): any;
+  /**
+   * This function runs **only on the client** to transform the data sent from the server.
+   */
+  deserialize(object: any): any;
+}
+
+export interface CombinedDataTransformer {
+  /**
+   * Specify how the data sent from the client to the server should be transformed.
+   */
+  input: InputDataTransformer;
+  /**
+   * Specify how the data sent from the server to the client should be transformed.
+   */
+  output: OutputDataTransformer;
+}
+```
+
+<Tip>
+  When you pass a plain `DataTransformer` (with a single `serialize`/`deserialize` pair), tRPC internally wraps it into a `CombinedDataTransformer` and uses it for both input and output.
+</Tip>
+
+## Default behavior (no transformer)
+
+When no transformer is configured, tRPC uses a no-op pass-through transformer — data is sent as plain JSON without any additional processing. `Date` objects become strings, and `undefined` values are dropped.

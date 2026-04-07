@@ -1,0 +1,271 @@
+---
+title: "Procedures"
+description: "Define queries, mutations, and subscriptions using tRPC's immutable procedure builder."
+---
+
+A procedure is a function exposed to the client. It is built using an immutable builder pattern, which lets you compose input validation, middleware, and a resolver incrementally.
+
+## The three procedure types
+
+<CardGroup cols={3}>
+  <Card title="Query" icon="magnifying-glass">
+    Fetches data. Does not produce side effects. Corresponds to HTTP `GET`.
+  </Card>
+  <Card title="Mutation" icon="pen-to-square">
+    Sends data to create, update, or delete a resource. Corresponds to HTTP `POST`/`PATCH`/`DELETE`.
+  </Card>
+  <Card title="Subscription" icon="bolt">
+    Establishes a persistent real-time stream from the server to the client.
+  </Card>
+</CardGroup>
+
+```typescript
+import { initTRPC } from '@trpc/server';
+import { z } from 'zod';
+
+const t = initTRPC.context<{ signGuestBook: () => Promise<void> }>().create();
+
+export const router = t.router;
+export const publicProcedure = t.procedure;
+
+const appRouter = router({
+  // Queries are the best place to fetch data
+  hello: publicProcedure.query(() => {
+    return {
+      message: 'hello world',
+    };
+  }),
+
+  // Mutations are the best place to do things like updating a database
+  goodbye: publicProcedure.mutation(async (opts) => {
+    await opts.ctx.signGuestBook();
+
+    return {
+      message: 'goodbye!',
+    };
+  }),
+});
+```
+
+For subscriptions, see the [subscriptions guide](/server/subscriptions).
+
+## Using `.input()` for validation
+
+Attach an input schema to a procedure with `.input()`. tRPC validates incoming data against the schema and infers the TypeScript type automatically.
+
+```typescript
+import { initTRPC } from '@trpc/server';
+import { z } from 'zod';
+
+const t = initTRPC.create();
+
+export const appRouter = t.router({
+  hello: t.procedure
+    .input(
+      z.object({
+        name: z.string(),
+      }),
+    )
+    .query((opts) => {
+      const name = opts.input.name; // string — fully typed
+      return {
+        greeting: `Hello ${name}`,
+      };
+    }),
+});
+```
+
+## Using `.output()` for output validation
+
+Attach an output schema with `.output()`. If the resolver returns data that fails validation, the server responds with `INTERNAL_SERVER_ERROR`.
+
+```typescript
+import { initTRPC } from '@trpc/server';
+import { z } from 'zod';
+
+export const t = initTRPC.create();
+
+export const appRouter = t.router({
+  hello: t.procedure
+    .output(
+      z.object({
+        greeting: z.string(),
+      }),
+    )
+    .query(() => {
+      return {
+        greeting: 'hello world',
+      };
+    }),
+});
+```
+
+<Tip>
+Output validation is useful when data comes from an untrusted source (e.g., a third-party API) or when you want to guarantee you are not leaking extra fields to the client.
+</Tip>
+
+## Accessing `ctx`, `input`, and `type` in the resolver
+
+Every procedure resolver receives a single `opts` argument containing:
+
+| Property | Description |
+|----------|-------------|
+| `ctx`    | The request context (database connections, auth state, etc.) |
+| `input`  | The validated and typed input from the client |
+| `signal` | An `AbortSignal` that fires when the client disconnects |
+| `path`   | The dot-separated path of the procedure (e.g. `"user.byId"`) |
+
+```typescript
+import { initTRPC } from '@trpc/server';
+import { z } from 'zod';
+
+type Context = { db: { users: { id: string; name: string }[] } };
+
+const t = initTRPC.context<Context>().create();
+
+const appRouter = t.router({
+  userById: t.procedure
+    .input(z.object({ id: z.string() }))
+    .query((opts) => {
+      const { ctx, input } = opts;
+      return ctx.db.users.find((u) => u.id === input.id) ?? null;
+    }),
+});
+```
+
+## Chaining `.use()` for middleware
+
+Call `.use()` on a procedure builder to attach middleware. Middleware runs before the resolver and can read or modify context.
+
+```typescript
+import { initTRPC, TRPCError } from '@trpc/server';
+
+type Context = { user: { id: string } | null };
+
+const t = initTRPC.context<Context>().create();
+
+const authedProcedure = t.procedure.use(async function isAuthed(opts) {
+  const { ctx } = opts;
+  if (!ctx.user) {
+    throw new TRPCError({ code: 'UNAUTHORIZED' });
+  }
+  return opts.next({
+    ctx: {
+      // user is now non-null for all downstream middleware and the resolver
+      user: ctx.user,
+    },
+  });
+});
+```
+
+## `publicProcedure` vs protected procedures
+
+The idiomatic tRPC pattern is to export `t.procedure` as `publicProcedure` and derive protected variants from it.
+
+```typescript
+import { initTRPC, TRPCError } from '@trpc/server';
+import { z } from 'zod';
+
+type Organization = { id: string; name: string };
+type Membership = { role: 'ADMIN' | 'MEMBER'; Organization: Organization };
+type User = { id: string; memberships: Membership[] };
+type Context = { user: User | null };
+
+const t = initTRPC.context<Context>().create();
+
+export const publicProcedure = t.procedure;
+
+// Procedure that asserts the user is logged in
+export const authedProcedure = t.procedure.use(async function isAuthed(opts) {
+  const { ctx } = opts;
+  if (!ctx.user) {
+    throw new TRPCError({ code: 'UNAUTHORIZED' });
+  }
+  return opts.next({
+    ctx: {
+      // ✅ user value is known to be non-null now
+      user: ctx.user,
+    },
+  });
+});
+
+// Procedure that asserts a user is a member of a specific organization
+export const organizationProcedure = authedProcedure
+  .input(z.object({ organizationId: z.string() }))
+  .use(function isMemberOfOrganization(opts) {
+    const membership = opts.ctx.user.memberships.find(
+      (m) => m.Organization.id === opts.input.organizationId,
+    );
+    if (!membership) {
+      throw new TRPCError({ code: 'FORBIDDEN' });
+    }
+    return opts.next({
+      ctx: {
+        Organization: membership.Organization,
+      },
+    });
+  });
+
+export const appRouter = t.router({
+  whoami: authedProcedure.query(async (opts) => {
+    return opts.ctx.user; // user is non-null here
+  }),
+  addMember: organizationProcedure
+    .input(z.object({ email: z.string().email() }))
+    .mutation((opts) => {
+      // ctx contains the non-nullable user & the organization being queried
+      // input includes the validated email and the validated organizationId
+      return '...';
+    }),
+});
+```
+
+## Inferring the resolver options type
+
+Use `inferProcedureBuilderResolverOptions` to type a helper function that works with a specific base procedure. This is useful for separating the handler logic from the router definition.
+
+```typescript
+import {
+  inferProcedureBuilderResolverOptions,
+  initTRPC,
+  TRPCError,
+} from '@trpc/server';
+import { z } from 'zod';
+
+type Organization = { id: string; name: string };
+type Membership = { role: 'ADMIN' | 'MEMBER'; Organization: Organization };
+type User = { id: string; memberships: Membership[] };
+type Context = { user: User | null };
+
+const t = initTRPC.context<Context>().create();
+
+export const organizationProcedure = t.procedure
+  .input(z.object({ organizationId: z.string() }))
+  .use(function isMemberOfOrganization(opts) {
+    const membership = opts.ctx.user?.memberships.find(
+      (m) => m.Organization.id === opts.input.organizationId,
+    );
+    if (!membership) {
+      throw new TRPCError({ code: 'FORBIDDEN' });
+    }
+    return opts.next({
+      ctx: { Organization: membership.Organization },
+    });
+  });
+
+// input and ctx are correctly typed via the type helper
+async function getMembersOfOrganization(
+  opts: inferProcedureBuilderResolverOptions<typeof organizationProcedure>,
+) {
+  const { ctx, input } = opts;
+  // ctx.Organization.id is typed correctly
+  return [];
+}
+
+export const appRouter = t.router({
+  listMembers: organizationProcedure.query(async (opts) => {
+    const members = await getMembersOfOrganization(opts);
+    return members;
+  }),
+});
+```

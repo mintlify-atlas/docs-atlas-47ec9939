@@ -1,0 +1,288 @@
+---
+title: "Validators"
+description: "Validate and type procedure inputs and outputs using Zod, Valibot, Yup, or a custom function."
+---
+
+tRPC procedures can validate their input and output using any library that conforms to the [Standard Schema](https://standardschema.dev) interface, or using a custom validation function. Validators also drive TypeScript type inference — the inferred type flows automatically into your resolver's `input` parameter.
+
+## Input validators
+
+Attach an input validator with `.input()`. tRPC validates incoming data before the resolver runs and returns a `BAD_REQUEST` error if validation fails.
+
+```typescript
+import { initTRPC } from '@trpc/server';
+import { z } from 'zod';
+
+const t = initTRPC.create();
+const publicProcedure = t.procedure;
+
+export const appRouter = t.router({
+  hello: publicProcedure
+    .input(
+      z.object({
+        name: z.string(),
+      }),
+    )
+    .query((opts) => {
+      const name = opts.input.name; // string — fully typed
+      return {
+        greeting: `Hello ${name}`,
+      };
+    }),
+});
+```
+
+### Input merging
+
+`.input()` can be chained to build up more complex schemas, which is useful when a base procedure has a shared input requirement (e.g., for a middleware). Only **object types** can be merged.
+
+```typescript
+import { initTRPC } from '@trpc/server';
+import { z } from 'zod';
+
+export const t = initTRPC.create();
+
+const baseProcedure = t.procedure
+  .input(z.object({ townName: z.string() }))
+  .use((opts) => {
+    const input = opts.input; // { townName: string }
+    console.log(`Handling request with user from: ${input.townName}`);
+    return opts.next();
+  });
+
+export const appRouter = t.router({
+  hello: baseProcedure
+    .input(
+      z.object({
+        name: z.string(),
+      }),
+    )
+    .query((opts) => {
+      const input = opts.input; // { townName: string; name: string }
+      return {
+        greeting: `Hello ${input.name}, my friend from ${input.townName}`,
+      };
+    }),
+});
+```
+
+## Output validators
+
+Attach an output validator with `.output()`. tRPC validates the resolver's return value before sending it to the client.
+
+```typescript
+import { initTRPC } from '@trpc/server';
+import { z } from 'zod';
+
+export const t = initTRPC.create();
+const publicProcedure = t.procedure;
+
+export const appRouter = t.router({
+  hello: publicProcedure
+    .output(
+      z.object({
+        greeting: z.string(),
+      }),
+    )
+    .query(() => {
+      return {
+        greeting: 'hello world',
+      };
+    }),
+});
+```
+
+<Note>
+If output validation fails, the server responds with `INTERNAL_SERVER_ERROR`. This prevents leaking internal error details to clients.
+</Note>
+
+## Library integrations
+
+tRPC works with any validation library that implements [Standard Schema](https://standardschema.dev), as well as several libraries via custom interfaces.
+
+<Tabs>
+  <Tab title="Zod">
+    Zod is the recommended default. It has a large ecosystem and strong TypeScript support.
+
+    ```typescript
+    import { initTRPC } from '@trpc/server';
+    import { z } from 'zod';
+
+    export const t = initTRPC.create();
+    const publicProcedure = t.procedure;
+
+    export const appRouter = t.router({
+      hello: publicProcedure
+        .input(
+          z.object({
+            name: z.string(),
+          }),
+        )
+        .output(
+          z.object({
+            greeting: z.string(),
+          }),
+        )
+        .query(({ input }) => {
+          return {
+            greeting: `hello ${input.name}`,
+          };
+        }),
+    });
+
+    export type AppRouter = typeof appRouter;
+    ```
+  </Tab>
+  <Tab title="Valibot">
+    Valibot is a lightweight alternative with a bundle-size advantage.
+
+    ```typescript
+    import { initTRPC } from '@trpc/server';
+    import * as v from 'valibot';
+
+    export const t = initTRPC.create();
+    const publicProcedure = t.procedure;
+
+    export const appRouter = t.router({
+      hello: publicProcedure
+        .input(v.object({ name: v.string() }))
+        .output(v.object({ greeting: v.string() }))
+        .query(({ input }) => {
+          return {
+            greeting: `hello ${input.name}`,
+          };
+        }),
+    });
+
+    export type AppRouter = typeof appRouter;
+    ```
+  </Tab>
+  <Tab title="Yup">
+    ```typescript
+    import { initTRPC } from '@trpc/server';
+    import * as yup from 'yup';
+
+    export const t = initTRPC.create();
+    const publicProcedure = t.procedure;
+
+    export const appRouter = t.router({
+      hello: publicProcedure
+        .input(
+          yup.object({
+            name: yup.string().required(),
+          }),
+        )
+        .output(
+          yup.object({
+            greeting: yup.string().required(),
+          }),
+        )
+        .query(({ input }) => {
+          return {
+            greeting: `hello ${input.name}`,
+          };
+        }),
+    });
+
+    export type AppRouter = typeof appRouter;
+    ```
+  </Tab>
+  <Tab title="ArkType">
+    ```typescript
+    import { initTRPC } from '@trpc/server';
+    import { type } from 'arktype';
+
+    export const t = initTRPC.create();
+    const publicProcedure = t.procedure;
+
+    export const appRouter = t.router({
+      hello: publicProcedure
+        .input(type({ name: 'string' }))
+        .query((opts) => {
+          return {
+            greeting: `hello ${opts.input.name}`,
+          };
+        }),
+    });
+
+    export type AppRouter = typeof appRouter;
+    ```
+  </Tab>
+  <Tab title="Effect Schema">
+    ```typescript
+    import { initTRPC } from '@trpc/server';
+    import { Schema } from 'effect';
+
+    export const t = initTRPC.create();
+    const publicProcedure = t.procedure;
+
+    export const appRouter = t.router({
+      hello: publicProcedure
+        .input(Schema.standardSchemaV1(Schema.Struct({ name: Schema.String })))
+        .output(Schema.standardSchemaV1(Schema.Struct({ greeting: Schema.String })))
+        .query(({ input }) => {
+          return {
+            greeting: `hello ${input.name}`,
+          };
+        }),
+    });
+
+    export type AppRouter = typeof appRouter;
+    ```
+  </Tab>
+</Tabs>
+
+## Custom validators
+
+You can use a plain function as a validator — no third-party library required. The function must return the parsed value or throw an error.
+
+```typescript
+import { initTRPC } from '@trpc/server';
+
+export const t = initTRPC.create();
+const publicProcedure = t.procedure;
+
+export const appRouter = t.router({
+  hello: publicProcedure
+    .input((value): string => {
+      if (typeof value === 'string') {
+        return value;
+      }
+      throw new Error('Input is not a string');
+    })
+    .output((value): string => {
+      if (typeof value === 'string') {
+        return value;
+      }
+      throw new Error('Output is not a string');
+    })
+    .query((opts) => {
+      const { input } = opts; // string — fully typed
+      return `hello ${input}`;
+    }),
+});
+
+export type AppRouter = typeof appRouter;
+```
+
+<Note>
+Custom validators give you full control but lack the ergonomics of a schema library (no `.optional()`, `.array()`, etc.). Use a library unless you have a specific reason not to.
+</Note>
+
+## Inferred types from validators
+
+The TypeScript type of `opts.input` in a resolver is automatically inferred from the validator's output type. You never need to write manual type assertions.
+
+```typescript
+import { z } from 'zod';
+
+const schema = z.object({ name: z.string(), age: z.number().optional() });
+
+// opts.input is inferred as: { name: string; age?: number | undefined }
+publicProcedure.input(schema).query((opts) => {
+  opts.input.name; // string
+  opts.input.age;  // number | undefined
+});
+```
+
+For client-side type inference utilities, see the [infer types guide](https://trpc.io/docs/client/vanilla/infer-types).

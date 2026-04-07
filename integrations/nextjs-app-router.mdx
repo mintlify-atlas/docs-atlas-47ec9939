@@ -1,0 +1,496 @@
+---
+title: "Next.js App Router"
+description: "Set up tRPC with the Next.js App Router using React Server Components, the fetch adapter, and @trpc/tanstack-react-query."
+---
+
+<Note>
+  We recommend reading TanStack React Query's [Advanced Server Rendering](https://tanstack.com/query/latest/docs/framework/react/guides/advanced-ssr) guide to understand the different server rendering patterns and footguns to avoid.
+</Note>
+
+The App Router integration uses React Server Components, the [fetch adapter](/adapters/fetch), and `@trpc/tanstack-react-query`. It is the recommended approach for all new Next.js projects.
+
+## Choosing an integration
+
+| | App Router | Pages Router |
+|---|---|---|
+| **Recommended for** | New projects | Existing Pages Router projects |
+| **Data fetching** | Server Components, `prefetchQuery` | `getServerSideProps`, `getStaticProps`, SSR via HOC |
+| **Server adapter** | Fetch adapter (`fetchRequestHandler`) | Next.js adapter (`createNextApiHandler`) |
+| **Client package** | `@trpc/tanstack-react-query` | `@trpc/next` + `@trpc/react-query` |
+| **Provider setup** | Manual `QueryClientProvider` + `TRPCProvider` | Automatic via `withTRPC()` HOC |
+
+## Recommended file structure
+
+```text
+.
+├── src
+│   ├── app
+│   │   ├── api
+│   │   │   └── trpc
+│   │   │       └── [trpc]
+│   │   │           └── route.ts  # tRPC HTTP handler
+│   │   ├── layout.tsx            # mount TRPCReactProvider
+│   │   └── page.tsx              # server component
+│   ├── trpc
+│   │   ├── init.ts               # tRPC server init & context
+│   │   ├── routers
+│   │   │   ├── _app.ts           # main app router
+│   │   │   └── post.ts           # sub routers
+│   │   ├── client.tsx            # client hooks & provider
+│   │   ├── query-client.ts       # shared QueryClient factory
+│   │   └── server.tsx            # server-side caller
+│   └── [..]
+└── [..]
+```
+
+## Setup
+
+<Steps>
+
+<Step title="Install dependencies">
+
+<Tabs>
+  <Tab title="npm">
+    ```bash
+    npm install @trpc/server @trpc/client @trpc/tanstack-react-query @tanstack/react-query zod client-only server-only
+    ```
+  </Tab>
+  <Tab title="yarn">
+    ```bash
+    yarn add @trpc/server @trpc/client @trpc/tanstack-react-query @tanstack/react-query zod client-only server-only
+    ```
+  </Tab>
+  <Tab title="pnpm">
+    ```bash
+    pnpm add @trpc/server @trpc/client @trpc/tanstack-react-query @tanstack/react-query zod client-only server-only
+    ```
+  </Tab>
+</Tabs>
+
+</Step>
+
+<Step title="Create a tRPC router">
+
+Initialize your tRPC backend in `trpc/init.ts` using `initTRPC`, then define your app router.
+
+```ts title="trpc/init.ts"
+import { initTRPC } from '@trpc/server';
+
+/**
+ * This context creator accepts `headers` so it can be reused in both
+ * the RSC server caller (where you pass `next/headers`) and the
+ * API route handler (where you pass the request headers).
+ */
+export const createTRPCContext = async (opts: { headers: Headers }) => {
+  // const user = await auth(opts.headers);
+  return { userId: 'user_123' };
+};
+
+const t = initTRPC
+  .context<Awaited<ReturnType<typeof createTRPCContext>>>()
+  .create({
+    // transformer: superjson,
+  });
+
+export const createTRPCRouter = t.router;
+export const createCallerFactory = t.createCallerFactory;
+export const baseProcedure = t.procedure;
+```
+
+```ts title="trpc/routers/_app.ts"
+import { z } from 'zod';
+import { baseProcedure, createTRPCRouter } from '../init';
+
+export const appRouter = createTRPCRouter({
+  hello: baseProcedure
+    .input(
+      z.object({
+        text: z.string(),
+      }),
+    )
+    .query((opts) => {
+      return {
+        greeting: `hello ${opts.input.text}`,
+      };
+    }),
+});
+
+export type AppRouter = typeof appRouter;
+```
+
+</Step>
+
+<Step title="Create the API route handler">
+
+Use `fetchRequestHandler` from the [fetch adapter](/adapters/fetch) to handle tRPC requests. Export both `GET` and `POST` from the route handler.
+
+```ts title="app/api/trpc/[trpc]/route.ts"
+import { fetchRequestHandler } from '@trpc/server/adapters/fetch';
+import { createTRPCContext } from '~/trpc/init';
+import { appRouter } from '~/trpc/routers/_app';
+
+const handler = (req: Request) =>
+  fetchRequestHandler({
+    endpoint: '/api/trpc',
+    req,
+    router: appRouter,
+    createContext: () => createTRPCContext({ headers: req.headers }),
+  });
+
+export { handler as GET, handler as POST };
+```
+
+<Note>
+  App Router uses the fetch adapter (`fetchRequestHandler`) rather than the Next.js-specific adapter used by the Pages Router. This is because App Router route handlers are based on the Web standard `Request` and `Response` objects.
+</Note>
+
+</Step>
+
+<Step title="Create a QueryClient factory">
+
+Create `trpc/query-client.ts` exporting a factory function that creates a `QueryClient` instance with sensible defaults for SSR.
+
+```ts title="trpc/query-client.ts"
+import {
+  defaultShouldDehydrateQuery,
+  QueryClient,
+} from '@tanstack/react-query';
+
+export function makeQueryClient() {
+  return new QueryClient({
+    defaultOptions: {
+      queries: {
+        // With SSR, set a default staleTime above 0 to avoid
+        // refetching immediately on the client.
+        staleTime: 30 * 1000,
+      },
+      dehydrate: {
+        // serializeData: superjson.serialize,
+        shouldDehydrateQuery: (query) =>
+          defaultShouldDehydrateQuery(query) ||
+          query.state.status === 'pending',
+      },
+      hydrate: {
+        // deserializeData: superjson.deserialize,
+      },
+    },
+  });
+}
+```
+
+</Step>
+
+<Step title="Create the client-side tRPC provider">
+
+`trpc/client.tsx` is the entrypoint for consuming your tRPC API from client components. Mark the file with `'use client'` so Next.js can mount the provider from a server component.
+
+```tsx title="trpc/client.tsx"
+'use client';
+
+import type { QueryClient } from '@tanstack/react-query';
+import { QueryClientProvider } from '@tanstack/react-query';
+import { createTRPCClient, httpBatchLink } from '@trpc/client';
+import { createTRPCContext } from '@trpc/tanstack-react-query';
+import { useState } from 'react';
+import { makeQueryClient } from './query-client';
+import type { AppRouter } from './routers/_app';
+
+export const { TRPCProvider, useTRPC } = createTRPCContext<AppRouter>();
+
+let browserQueryClient: QueryClient;
+function getQueryClient() {
+  if (typeof window === 'undefined') {
+    return makeQueryClient();
+  }
+  if (!browserQueryClient) browserQueryClient = makeQueryClient();
+  return browserQueryClient;
+}
+
+function getUrl() {
+  const base = (() => {
+    if (typeof window !== 'undefined') return '';
+    if (process.env.VERCEL_URL) return `https://${process.env.VERCEL_URL}`;
+    return 'http://localhost:3000';
+  })();
+  return `${base}/api/trpc`;
+}
+
+export function TRPCReactProvider(
+  props: Readonly<{
+    children: React.ReactNode;
+  }>,
+) {
+  const queryClient = getQueryClient();
+
+  const [trpcClient] = useState(() =>
+    createTRPCClient<AppRouter>({
+      links: [
+        httpBatchLink({
+          // transformer: superjson, // if you use a data transformer
+          url: getUrl(),
+        }),
+      ],
+    }),
+  );
+
+  return (
+    <QueryClientProvider client={queryClient}>
+      <TRPCProvider trpcClient={trpcClient} queryClient={queryClient}>
+        {props.children}
+      </TRPCProvider>
+    </QueryClientProvider>
+  );
+}
+```
+
+Mount the provider in your root layout:
+
+```tsx title="app/layout.tsx"
+import { TRPCReactProvider } from '~/trpc/client';
+
+export default function RootLayout({
+  children,
+}: Readonly<{
+  children: React.ReactNode;
+}>) {
+  return (
+    <html lang="en">
+      <body>
+        <TRPCReactProvider>{children}</TRPCReactProvider>
+      </body>
+    </html>
+  );
+}
+```
+
+</Step>
+
+<Step title="Create a tRPC proxy for Server Components">
+
+`trpc/server.tsx` creates a proxy from your router so you can prefetch queries in Server Components and pass them down to the client via `HydrationBoundary`.
+
+```tsx title="trpc/server.tsx"
+import 'server-only'; // ensure this file cannot be imported from the client
+
+import { createTRPCOptionsProxy } from '@trpc/tanstack-react-query';
+import { headers } from 'next/headers';
+import { cache } from 'react';
+import { createTRPCContext } from './init';
+import { makeQueryClient } from './query-client';
+import { appRouter } from './routers/_app';
+
+// Create a stable getter for the query client that
+// returns the same instance during the same request.
+export const getQueryClient = cache(makeQueryClient);
+
+export const trpc = createTRPCOptionsProxy({
+  ctx: async () =>
+    createTRPCContext({
+      headers: await headers(),
+    }),
+  router: appRouter,
+  queryClient: getQueryClient,
+});
+```
+
+</Step>
+
+<Step title="Make API requests">
+
+Prefetch queries in Server Components using `trpc` from `trpc/server.tsx`, then consume them in Client Components via `useTRPC`.
+
+#### Prefetching in a Server Component
+
+```tsx title="app/page.tsx"
+import { dehydrate, HydrationBoundary } from '@tanstack/react-query';
+import { getQueryClient, trpc } from '~/trpc/server';
+import { ClientGreeting } from './client-greeting';
+
+export default async function Home() {
+  const queryClient = getQueryClient();
+  void queryClient.prefetchQuery(
+    trpc.hello.queryOptions({ text: 'world' }),
+  );
+
+  return (
+    <HydrationBoundary state={dehydrate(queryClient)}>
+      <ClientGreeting />
+    </HydrationBoundary>
+  );
+}
+```
+
+#### Using data in a Client Component
+
+```tsx title="app/client-greeting.tsx"
+'use client';
+
+import { useQuery } from '@tanstack/react-query';
+import { useTRPC } from '~/trpc/client';
+
+export function ClientGreeting() {
+  const trpc = useTRPC();
+  const greeting = useQuery(trpc.hello.queryOptions({ text: 'world' }));
+  if (!greeting.data) return <div>Loading...</div>;
+  return <div>{greeting.data.greeting}</div>;
+}
+```
+
+</Step>
+
+</Steps>
+
+## Leveraging Suspense
+
+Use `useSuspenseQuery` together with Suspense boundaries and error boundaries for a cleaner loading and error state pattern.
+
+```tsx title="app/page.tsx"
+import { HydrateClient, prefetch, trpc } from '~/trpc/server';
+import { Suspense } from 'react';
+import { ErrorBoundary } from 'react-error-boundary';
+import { ClientGreeting } from './client-greeting';
+
+export default async function Home() {
+  prefetch(trpc.hello.queryOptions());
+
+  return (
+    <HydrateClient>
+      <ErrorBoundary fallback={<div>Something went wrong</div>}>
+        <Suspense fallback={<div>Loading...</div>}>
+          <ClientGreeting />
+        </Suspense>
+      </ErrorBoundary>
+    </HydrateClient>
+  );
+}
+```
+
+```tsx title="app/client-greeting.tsx"
+'use client';
+
+import { useSuspenseQuery } from '@tanstack/react-query';
+import { useTRPC } from '~/trpc/client';
+
+export function ClientGreeting() {
+  const trpc = useTRPC();
+  const { data } = useSuspenseQuery(trpc.hello.queryOptions());
+  return <div>{data.greeting}</div>;
+}
+```
+
+<Tip>
+  You can add `HydrateClient` and `prefetch` helper functions to `trpc/server.tsx` to make the server component code more concise. See the [setup guide source](https://github.com/trpc/trpc/blob/main/examples/next-minimal-starter) for a full reference.
+</Tip>
+
+## Getting data directly in a Server Component
+
+If you only need data in a Server Component (not in the client cache), create a caller using `appRouter.createCaller` and call procedures directly.
+
+```tsx title="trpc/server.tsx"
+import { headers } from 'next/headers';
+import { createTRPCContext } from './init';
+import { appRouter } from './routers/_app';
+
+export const caller = appRouter.createCaller(async () =>
+  createTRPCContext({ headers: await headers() }),
+);
+```
+
+```tsx title="app/page.tsx"
+import { caller } from '~/trpc/server';
+
+export default async function Home() {
+  const greeting = await caller.hello();
+  return <div>{greeting.greeting}</div>;
+}
+```
+
+<Warning>
+  The server caller is detached from the query client — data fetched this way is not hydrated to the client. Use `prefetchQuery` instead if you need the same data available in client components.
+</Warning>
+
+## Server Actions with tRPC
+
+tRPC provides an `experimental_caller` API that turns tRPC procedures into plain async functions usable as [Next.js Server Actions](/integrations/nextjs-app-router#server-actions).
+
+```ts title="server/trpc.ts"
+import { initTRPC, TRPCError } from '@trpc/server';
+import { experimental_nextAppDirCaller } from '@trpc/server/adapters/next-app-dir';
+
+interface Meta {
+  span: string;
+}
+
+export const t = initTRPC.meta<Meta>().create();
+
+export const serverActionProcedure = t.procedure.experimental_caller(
+  experimental_nextAppDirCaller({
+    pathExtractor: ({ meta }) => (meta as Meta)?.span ?? '',
+  }),
+);
+```
+
+Define server actions in a file with `'use server'`:
+
+```ts title="app/_actions.ts"
+'use server';
+
+import { z } from 'zod';
+import { serverActionProcedure } from '../server/trpc';
+
+export const createPost = serverActionProcedure
+  .meta({ span: 'create-post' })
+  .input(
+    z.object({
+      title: z.string(),
+    }),
+  )
+  .mutation(async (opts) => {
+    // opts.input is typed as { title: string }
+    // Create the post...
+  });
+```
+
+Call the action from a Client Component:
+
+```tsx title="app/post-form.tsx"
+'use client';
+
+import { createPost } from '../_actions';
+
+export function PostForm() {
+  return (
+    <form
+      onSubmit={async (e) => {
+        e.preventDefault();
+        const title = new FormData(e.currentTarget).get('title') as string;
+        await createPost({ title });
+      }}
+    >
+      <input type="text" name="title" />
+      <button type="submit">Create Post</button>
+    </form>
+  );
+}
+```
+
+<Note>
+  The Server Actions integration uses the `experimental_` prefix and is still under active development. The API may change in future releases.
+</Note>
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="TanStack React Query" href="/client/tanstack-react-query">
+    Learn about data fetching with tRPC and TanStack Query hooks.
+  </Card>
+  <Card title="Mutations" href="/client/react-query">
+    Learn about mutations with the React Query integration.
+  </Card>
+  <Card title="Adapters" href="/adapters/overview">
+    Advanced adapter and deployment patterns.
+  </Card>
+  <Card title="SSE Chat example" href="https://github.com/trpc/trpc/tree/main/examples/next-sse-chat">
+    Full App Router example with real-time subscriptions.
+  </Card>
+</CardGroup>

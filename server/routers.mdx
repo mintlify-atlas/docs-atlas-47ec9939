@@ -1,0 +1,246 @@
+---
+title: "Routers"
+description: "Define and compose routers to build your tRPC API surface."
+---
+
+A router is the top-level object that groups your tRPC procedures. You initialize one tRPC instance per application, export a set of building blocks from it, and compose those building blocks into an `appRouter` that your adapter serves.
+
+## Initialize tRPC
+
+Call `initTRPC.create()` **exactly once** per application. Multiple instances cause type mismatches.
+
+```typescript server/trpc.ts
+import { initTRPC } from '@trpc/server';
+
+// You can use any variable name you like.
+// We use t to keep things simple.
+const t = initTRPC.create();
+
+export const router = t.router;
+export const publicProcedure = t.procedure;
+```
+
+<Note>
+Export specific methods (`router`, `publicProcedure`) rather than the raw `t` object. This makes it easy to add more named procedure variants later without re-exporting `t` everywhere.
+</Note>
+
+## Defining a router
+
+Pass a record of procedures to `router()` to create an API surface. Each key becomes a callable endpoint on the client.
+
+```typescript server/_app.ts
+import { publicProcedure, router } from './trpc';
+
+const appRouter = router({
+  greeting: publicProcedure.query(() => 'hello tRPC v11!'),
+});
+
+// Export only the **type** of the router.
+// This prevents server code from being imported on the client.
+export type AppRouter = typeof appRouter;
+```
+
+<Warning>
+Always export `AppRouter` as a **type** export (`export type AppRouter`). Exporting the value would bundle server-side code into your client.
+</Warning>
+
+## Nesting routers (sub-routers)
+
+You can nest routers to organize procedures by domain. tRPC supports two equivalent syntaxes:
+
+```typescript server/_app.ts
+import { publicProcedure, router } from './trpc';
+
+const appRouter = router({
+  // Using the router() method — explicit, preferred for larger sub-routers
+  nested1: router({
+    proc: publicProcedure.query(() => '...'),
+  }),
+  // Using an inline plain object — shorthand for simple groupings
+  nested2: {
+    proc: publicProcedure.query(() => '...'),
+  },
+});
+```
+
+Both `nested1.proc` and `nested2.proc` are callable on the client as `trpc.nested1.proc.query()` and `trpc.nested2.proc.query()`.
+
+## Merging routers with `mergeRouters`
+
+When your application grows you can define routers in separate files and merge them at the root. `mergeRouters` flattens procedures from all provided routers into a single router.
+
+```typescript server/_app.ts
+import { initTRPC } from '@trpc/server';
+
+const t = initTRPC.create();
+
+const userRouter = t.router({
+  list: t.procedure.query(() => [{ id: '1', name: 'Alice' }]),
+  byId: t.procedure.query(() => ({ id: '1', name: 'Alice' })),
+});
+
+const postRouter = t.router({
+  list: t.procedure.query(() => [{ id: '1', title: 'Hello world' }]),
+});
+
+// Merge two routers into one flat router
+export const appRouter = t.mergeRouters(userRouter, postRouter);
+export type AppRouter = typeof appRouter;
+```
+
+<Note>
+`mergeRouters` merges procedures **at the top level**. If both routers contain a procedure with the same name, an error is thrown. Use sub-routers (nesting) when you need namespacing.
+</Note>
+
+## Advanced initialization
+
+Chain `.context()` and `.meta()` before calling `.create()` to attach type information to every procedure in the router:
+
+```typescript server/trpc.ts
+import { initTRPC } from '@trpc/server';
+
+type Context = { userId: string };
+type Meta = { description: string };
+
+const t = initTRPC.context<Context>().meta<Meta>().create({
+  /* [...] */
+});
+```
+
+### Runtime configuration
+
+`initTRPC.create()` accepts an optional configuration object:
+
+```typescript
+interface RootConfig {
+  /**
+   * Use a data transformer
+   * @see https://trpc.io/docs/v11/data-transformers
+   */
+  transformer: DataTransformerOptions;
+
+  /**
+   * Use custom error formatting
+   * @see https://trpc.io/docs/v11/error-formatting
+   */
+  errorFormatter: ErrorFormatter;
+
+  /**
+   * Allow @trpc/server to run in non-server environments
+   * @warning Use with caution — mainly useful for testing.
+   * @default false
+   */
+  allowOutsideOfServer: boolean;
+
+  /**
+   * Is this a server environment?
+   * @default typeof window === 'undefined' || 'Deno' in window || process.env.NODE_ENV === 'test'
+   */
+  isServer: boolean;
+
+  /**
+   * Is this development?
+   * Controls whether stack traces are returned in error responses.
+   * @default process.env.NODE_ENV !== 'production'
+   */
+  isDev: boolean;
+}
+```
+
+## Server-side calls with `createCallerFactory`
+
+`t.createCallerFactory()` lets you call procedures directly on the server without going through HTTP. This is useful for server-side data fetching, Next.js Server Components, and integration testing.
+
+```typescript server/caller.ts
+import { initTRPC } from '@trpc/server';
+import { z } from 'zod';
+
+type Context = { userId: string };
+
+const t = initTRPC.context<Context>().create();
+const { createCallerFactory, router } = t;
+
+interface Post { id: string; title: string }
+
+const posts: Post[] = [{ id: '1', title: 'Hello world' }];
+
+const appRouter = router({
+  post: router({
+    list: t.procedure.query(() => posts),
+    add: t.procedure
+      .input(z.object({ title: z.string().min(2) }))
+      .mutation(({ input }) => {
+        const post: Post = { id: `${Math.random()}`, ...input };
+        posts.push(post);
+        return post;
+      }),
+  }),
+});
+
+export type AppRouter = typeof appRouter;
+
+// 1. Create a caller factory for the router
+const createCaller = createCallerFactory(appRouter);
+
+// 2. Create a caller with a context
+const caller = createCaller({ userId: 'user_1' });
+
+// 3. Call procedures directly — no HTTP involved
+const allPosts = await caller.post.list();
+const newPost = await caller.post.add({ title: 'New post' });
+```
+
+<Note>
+Do not use `createCallerFactory` to call procedures from inside other procedures. This re-runs context creation, all middlewares, and input validation unnecessarily. Extract the shared logic into a plain function and call it directly from both places instead.
+</Note>
+
+`createCallerFactory` also accepts an `onError` handler for logging:
+
+```typescript
+const createCaller = createCallerFactory(appRouter);
+const caller = createCaller(
+  { userId: 'user_1' },
+  {
+    onError(opts) {
+      console.error('Procedure error:', opts.error);
+    },
+  },
+);
+```
+
+## Full example
+
+A complete router with multiple procedures across two sub-routers:
+
+```typescript server/_app.ts
+import { initTRPC, TRPCError } from '@trpc/server';
+import { z } from 'zod';
+
+const t = initTRPC.create();
+
+const userRouter = t.router({
+  list: t.procedure.query(() => {
+    return [{ id: '1', name: 'Alice' }];
+  }),
+  byId: t.procedure
+    .input(z.object({ id: z.string() }))
+    .query(({ input }) => {
+      return { id: input.id, name: 'Alice' };
+    }),
+});
+
+const postRouter = t.router({
+  create: t.procedure
+    .input(z.object({ title: z.string() }))
+    .mutation(({ input }) => {
+      return { id: '1', title: input.title };
+    }),
+});
+
+export const appRouter = t.router({
+  user: userRouter,
+  post: postRouter,
+});
+
+export type AppRouter = typeof appRouter;
+```

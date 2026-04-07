@@ -1,0 +1,286 @@
+---
+title: "Express adapter"
+description: "Mount tRPC as Express middleware using createExpressMiddleware()."
+---
+
+The Express adapter converts your tRPC router into a standard Express middleware function. It integrates with existing Express applications and supports the full Express middleware ecosystem.
+
+## Installation
+
+<Tabs>
+  <Tab title="npm">
+    ```bash
+    npm install @trpc/server express zod
+    npm install -D @types/express
+    ```
+  </Tab>
+  <Tab title="yarn">
+    ```bash
+    yarn add @trpc/server express zod
+    yarn add -D @types/express
+    ```
+  </Tab>
+  <Tab title="pnpm">
+    ```bash
+    pnpm add @trpc/server express zod
+    pnpm add -D @types/express
+    ```
+  </Tab>
+  <Tab title="bun">
+    ```bash
+    bun add @trpc/server express zod
+    bun add -D @types/express
+    ```
+  </Tab>
+</Tabs>
+
+<Note>
+[Zod](https://github.com/colinhacks/zod) is not required, but it is used in the examples below for input validation.
+</Note>
+
+## Setup
+
+<Steps>
+  <Step title="Create a tRPC router">
+    Define your router with procedures. Export the router type for use in your client.
+
+    ```ts title="server/router.ts"
+    import { initTRPC } from '@trpc/server';
+    import { z } from 'zod';
+
+    export const t = initTRPC.create();
+
+    export const appRouter = t.router({
+      getUser: t.procedure.input(z.string()).query((opts) => {
+        opts.input; // string
+        return { id: opts.input, name: 'Bilbo' };
+      }),
+      createUser: t.procedure
+        .input(z.object({ name: z.string().min(5) }))
+        .mutation(async (opts) => {
+          // use your ORM of choice
+          return { id: '1', ...opts.input };
+        }),
+    });
+
+    export type AppRouter = typeof appRouter;
+    ```
+  </Step>
+
+  <Step title="Create a context function">
+    `createContext` is called on every request. It receives the Express `req` and `res` objects and returns the context available to all procedures.
+
+    ```ts title="server/context.ts"
+    import type { CreateExpressContextOptions } from '@trpc/server/adapters/express';
+
+    export const createContext = ({
+      req,
+      res,
+    }: CreateExpressContextOptions) => {
+      const getUser = () => {
+        if (req.headers.authorization !== 'secret') {
+          return null;
+        }
+        return { name: 'alex' };
+      };
+
+      return { req, res, user: getUser() };
+    };
+
+    export type Context = Awaited<ReturnType<typeof createContext>>;
+    ```
+  </Step>
+
+  <Step title="Mount the middleware">
+    Use `createExpressMiddleware()` and mount it on a path with `app.use()`.
+
+    ```ts title="server/index.ts"
+    import * as trpcExpress from '@trpc/server/adapters/express';
+    import express from 'express';
+    import { createContext } from './context';
+    import { appRouter } from './router';
+
+    const app = express();
+
+    app.use(
+      '/trpc',
+      trpcExpress.createExpressMiddleware({
+        router: appRouter,
+        createContext,
+      }),
+    );
+
+    app.listen(4000, () => {
+      console.log('Server listening on http://localhost:4000');
+    });
+    ```
+  </Step>
+</Steps>
+
+Your endpoints are now accessible via HTTP:
+
+| Procedure | HTTP request |
+|---|---|
+| `getUser` | `GET http://localhost:4000/trpc/getUser?input="userId"` |
+| `createUser` | `POST http://localhost:4000/trpc/createUser` with JSON body |
+
+## Options reference
+
+`createExpressMiddleware()` accepts all standard `NodeHTTPHandlerOptions`:
+
+| Option | Type | Description |
+|---|---|---|
+| `router` | `AnyRouter` | Your tRPC app router. Required. |
+| `createContext` | `(opts: CreateExpressContextOptions) => Context` | Called on each request to build context. `opts` contains Express `req` and `res`. |
+| `onError` | `(opts) => void` | Called when a procedure throws. Receives `error`, `path`, `input`, `ctx`, and `req`. |
+| `responseMeta` | `(opts) => ResponseMeta` | Customize response headers and HTTP status codes. |
+| `maxBodySize` | `number` | Maximum request body size in bytes. |
+| `middleware` | `ConnectMiddleware` | A single connect-compatible middleware to run before tRPC handles the request (e.g., for CORS). |
+
+## Full example
+
+This is the complete Express example from the tRPC repository, showing authentication via context, nested routers, and error handling:
+
+```ts title="src/server.ts"
+import { EventEmitter } from 'events';
+import { initTRPC, TRPCError } from '@trpc/server';
+import * as trpcExpress from '@trpc/server/adapters/express';
+import express from 'express';
+import { z } from 'zod';
+
+const createContext = ({
+  req,
+  res,
+}: trpcExpress.CreateExpressContextOptions) => {
+  const getUser = () => {
+    if (req.headers.authorization !== 'secret') {
+      return null;
+    }
+    return { name: 'alex' };
+  };
+
+  return { req, res, user: getUser() };
+};
+type Context = Awaited<ReturnType<typeof createContext>>;
+
+const t = initTRPC.context<Context>().create();
+
+const router = t.router;
+const publicProcedure = t.procedure;
+
+let id = 0;
+
+const ee = new EventEmitter();
+const db = {
+  posts: [{ id: ++id, title: 'hello' }],
+  messages: [createMessage('initial message')],
+};
+
+function createMessage(text: string) {
+  const msg = {
+    id: ++id,
+    text,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  };
+  ee.emit('newMessage', msg);
+  return msg;
+}
+
+const postRouter = router({
+  createPost: t.procedure
+    .input(z.object({ title: z.string() }))
+    .mutation(({ input }) => {
+      const post = { id: ++id, ...input };
+      db.posts.push(post);
+      return post;
+    }),
+  listPosts: publicProcedure.query(() => db.posts),
+});
+
+const messageRouter = router({
+  addMessage: publicProcedure.input(z.string()).mutation(({ input }) => {
+    const msg = createMessage(input);
+    db.messages.push(msg);
+    return msg;
+  }),
+  listMessages: publicProcedure.query(() => db.messages),
+});
+
+const appRouter = router({
+  post: postRouter,
+  message: messageRouter,
+  hello: publicProcedure.input(z.string().nullish()).query((opts) => {
+    return `hello ${opts.input ?? opts.ctx.user?.name ?? 'world'}`;
+  }),
+  admin: router({
+    secret: publicProcedure.query((opts) => {
+      if (!opts.ctx.user) {
+        throw new TRPCError({ code: 'UNAUTHORIZED' });
+      }
+      if (opts.ctx.user?.name !== 'alex') {
+        throw new TRPCError({ code: 'FORBIDDEN' });
+      }
+      return { secret: 'sauce' };
+    }),
+  }),
+});
+
+export type AppRouter = typeof appRouter;
+
+async function main() {
+  const app = express();
+
+  app.use((req, _res, next) => {
+    console.log('⬅️ ', req.method, req.path, req.body ?? req.query);
+    next();
+  });
+
+  app.use(
+    '/trpc',
+    trpcExpress.createExpressMiddleware({
+      router: appRouter,
+      createContext,
+    }),
+  );
+
+  app.get('/', (_req, res) => {
+    res.send('hello');
+  });
+
+  app.listen(2021, () => {
+    console.log('listening on port 2021');
+  });
+}
+
+void main();
+```
+
+## Handling CORS
+
+Pass any connect-compatible middleware via the `middleware` option. For CORS, use the [`cors`](https://www.npmjs.com/package/cors) package:
+
+```ts title="server/index.ts"
+import * as trpcExpress from '@trpc/server/adapters/express';
+import cors from 'cors';
+import express from 'express';
+import { createContext } from './context';
+import { appRouter } from './router';
+
+const app = express();
+
+app.use(
+  '/trpc',
+  trpcExpress.createExpressMiddleware({
+    router: appRouter,
+    createContext,
+    middleware: cors(),
+  }),
+);
+
+app.listen(4000);
+```
+
+<Tip>
+For more advanced CORS requirements (e.g., per-route configuration, authenticated CORS), handle CORS at the Express level using `app.use(cors(...))` before mounting the tRPC middleware.
+</Tip>

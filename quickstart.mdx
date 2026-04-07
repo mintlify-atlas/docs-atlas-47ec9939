@@ -1,80 +1,169 @@
 ---
 title: "Quickstart"
-description: "Start building awesome documentation in minutes"
+description: "Build your first end-to-end typesafe API with tRPC in minutes."
 ---
 
-## Get started in three steps
+<Note>
+  tRPC requires TypeScript ≥5.7.2. We strongly recommend `"strict": true` in your `tsconfig.json`.
+</Note>
 
-Get your documentation site running locally and make your first customization.
+## Installation
 
-### Step 1: Set up your local environment
+tRPC is split into separate packages. For this guide we'll use the vanilla client. For React and Next.js, see [TanStack React Query integration](/client/tanstack-react-query) and [Next.js integration](/integrations/nextjs-app-router).
 
-<AccordionGroup>
-  <Accordion icon="copy" title="Clone your docs locally">
-    During the onboarding process, you created a GitHub repository with your docs content if you didn't already have one. You can find a link to this repository in your [dashboard](https://dashboard.mintlify.com).
-    
-    To clone the repository locally so that you can make and preview changes to your docs, follow the [Cloning a repository](https://docs.github.com/en/repositories/creating-and-managing-repositories/cloning-a-repository) guide in the GitHub docs.
-  </Accordion>
-  <Accordion icon="rectangle-terminal" title="Start the preview server">
-    1. Install the Mintlify CLI: `npm i -g mint`
-    2. Navigate to your docs directory and run: `mint dev`
-    3. Open `http://localhost:3000` to see your docs live!
-    
-    <Tip>Your preview updates automatically as you edit files.</Tip>
-  </Accordion>
-</AccordionGroup>
+<CodeGroup>
+```bash npm
+npm install @trpc/server @trpc/client zod
+```
+```bash yarn
+yarn add @trpc/server @trpc/client zod
+```
+```bash pnpm
+pnpm add @trpc/server @trpc/client zod
+```
+```bash bun
+bun add @trpc/server @trpc/client zod
+```
+</CodeGroup>
 
-### Step 2: Deploy your changes
+## File structure
 
-<AccordionGroup>
-  <Accordion icon="github" title="Install our GitHub app">
-    Install the Mintlify GitHub app from your [dashboard](https://dashboard.mintlify.com/settings/organization/github-app).
-    
-    Our GitHub app automatically deploys your changes to your docs site, so you don't need to manage deployments yourself.
-</Accordion>
-<Accordion icon="palette" title="Update your site name and colors">
-    For a first change, let's update the name and colors of your docs site.
+We recommend separating tRPC initialization, your router, and the HTTP server into distinct files to avoid circular dependencies:
 
-    1. Open `docs.json` in your editor.
-    2. Change the `"name"` field to your project name.
-    3. Update the `"colors"` to match your brand.
-    4. Save and see your changes instantly at `http://localhost:3000`.
+```
+.
+├── server/
+│   ├── trpc.ts        # tRPC initialization
+│   ├── appRouter.ts   # API routes & exported type
+│   └── index.ts       # HTTP server
+└── client/
+    └── index.ts       # tRPC client
+```
 
-    <Tip>Try changing the primary color to see an immediate difference!</Tip>
-  </Accordion>
-</AccordionGroup>
+## Build the server
 
-### Step 3: Go live
+<Steps>
+  <Step title="Initialize tRPC">
+    Create `server/trpc.ts`. Export only the helpers you need — not the `t` object itself.
 
-<Accordion icon="rocket" title="Publish your docs">
-  1. Commit and push your changes.
-  2. Your docs will update and be live in moments!
-</Accordion>
+    ```typescript server/trpc.ts
+    import { initTRPC } from '@trpc/server';
 
-## Next steps
+    /**
+     * Initialize tRPC — do this only once per backend.
+     */
+    const t = initTRPC.create();
 
-Now that you have your docs running, explore these key features:
+    /**
+     * Export reusable router and procedure helpers.
+     */
+    export const router = t.router;
+    export const publicProcedure = t.procedure;
+    ```
+  </Step>
+
+  <Step title="Define your router">
+    Create `server/appRouter.ts` with three procedures: a query, an input-validated query, and a mutation. Export the `AppRouter` type — this is the only thing the client will import.
+
+    ```typescript server/appRouter.ts
+    import { z } from 'zod';
+    import { publicProcedure, router } from './trpc';
+
+    type User = { id: string; name: string };
+
+    export const appRouter = router({
+      userList: publicProcedure
+        .query(async () => {
+          const users: User[] = [{ id: '1', name: 'Katt' }];
+          return users;
+        }),
+
+      userById: publicProcedure
+        .input(z.string())
+        .query(async (opts) => {
+          const { input } = opts;
+          // input is typed as `string`
+          const user: User = { id: input, name: 'Katt' };
+          return user;
+        }),
+
+      userCreate: publicProcedure
+        .input(z.object({ name: z.string() }))
+        .mutation(async (opts) => {
+          const { input } = opts;
+          // input is typed as `{ name: string }`
+          const user: User = { id: Date.now().toString(), ...input };
+          return user;
+        }),
+    });
+
+    // Export the type for the client — no runtime code crosses the boundary
+    export type AppRouter = typeof appRouter;
+    ```
+  </Step>
+
+  <Step title="Start the HTTP server">
+    Create `server/index.ts` using the standalone adapter for a zero-dependency Node.js server:
+
+    ```typescript server/index.ts
+    import { createHTTPServer } from '@trpc/server/adapters/standalone';
+    import { appRouter } from './appRouter';
+
+    const server = createHTTPServer({
+      router: appRouter,
+    });
+
+    server.listen(3000);
+    console.log('tRPC server running on http://localhost:3000');
+    ```
+  </Step>
+</Steps>
+
+## Build the client
+
+Create `client/index.ts`. Import **only the type** from the server — no runtime server code reaches the client.
+
+```typescript client/index.ts
+import { createTRPCClient, httpBatchLink } from '@trpc/client';
+import type { AppRouter } from '../server/appRouter';
+
+const trpc = createTRPCClient<AppRouter>({
+  links: [
+    httpBatchLink({
+      url: 'http://localhost:3000',
+    }),
+  ],
+});
+
+// Queries
+const users = await trpc.userList.query();
+//    ^? { id: string; name: string }[]
+
+const user = await trpc.userById.query('1');
+//    ^? { id: string; name: string }
+
+// Mutations
+const newUser = await trpc.userCreate.mutate({ name: 'Alice' });
+//    ^? { id: string; name: string }
+```
+
+<Tip>
+  The client never imports any server runtime code. Only `AppRouter` — a TypeScript type — crosses the module boundary. This keeps your client bundle small and your server logic private.
+</Tip>
+
+## What's next?
 
 <CardGroup cols={2}>
-
-<Card title="Write Content" icon="pen-to-square" href="/essentials/markdown">
-  Learn MDX syntax and start writing your documentation.
-</Card>
-
-<Card title="Customize style" icon="palette" href="/essentials/settings">
-  Make your docs match your brand perfectly.
-</Card>
-
-<Card title="Add code examples" icon="square-code" href="/essentials/code">
-  Include syntax-highlighted code blocks.
-</Card>
-
-<Card title="API documentation" icon="code" href="/api-reference/introduction">
-  Auto-generate API docs from OpenAPI specs.
-</Card>
-
+  <Card title="Core concepts" icon="lightbulb" href="/concepts">
+    Understand routers, procedures, context, and middleware.
+  </Card>
+  <Card title="React + TanStack Query" icon="react" href="/client/tanstack-react-query">
+    The recommended integration for React applications.
+  </Card>
+  <Card title="Next.js" icon="n" href="/integrations/nextjs-app-router">
+    Full-stack setup with Next.js App Router.
+  </Card>
+  <Card title="Adapters" icon="plug" href="/adapters/overview">
+    Deploy on Express, Fastify, Lambda, and more.
+  </Card>
 </CardGroup>
-
-<Note>
-  **Need help?** See our [full documentation](https://mintlify.com/docs) or join our [community](https://mintlify.com/community).
-</Note>

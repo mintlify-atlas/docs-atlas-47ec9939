@@ -1,0 +1,283 @@
+---
+title: "OpenAPI"
+description: "Generate an OpenAPI 3.1 specification from your tRPC router and use it to build typed REST clients in any language."
+---
+
+<Warning>
+  `@trpc/openapi` is currently in alpha. APIs may change without notice. Versions are published as `11.x.x-alpha` and should work with any recent tRPC v11 release.
+</Warning>
+
+The `@trpc/openapi` package generates an OpenAPI 3.1 specification from your tRPC router. The generated spec can be used to:
+
+- Generate a typed API client in any language
+- Call tRPC endpoints via HTTP tools like Postman or Insomnia
+- Enable AI agent integrations such as MCP servers
+
+No annotations or decorators are required on your existing router — the generator statically analyses your router's TypeScript types and never executes your code.
+
+## Install
+
+<Tabs>
+  <Tab title="npm">
+    ```bash
+    npm install @trpc/openapi
+    ```
+  </Tab>
+  <Tab title="yarn">
+    ```bash
+    yarn add @trpc/openapi
+    ```
+  </Tab>
+  <Tab title="pnpm">
+    ```bash
+    pnpm add @trpc/openapi
+    ```
+  </Tab>
+</Tabs>
+
+## Things to be aware of
+
+- **No `.output()` required** — unlike other OpenAPI tools, output schemas are optional. The generator infers return types from your implementation.
+- **Transformers** — if your server uses a [data transformer](/advanced/data-transformers), your OpenAPI clients must use the same one.
+- **Subscriptions** — currently excluded from the generated spec. SSE support is planned.
+- **Descriptions** — Zod `.describe()` calls and JSDoc comments on types, routers, and procedures become `description` fields in the spec.
+
+## Generate the spec
+
+<Tabs>
+  <Tab title="CLI">
+    ```bash
+    pnpm exec trpc-openapi ./src/server/router.ts
+    ```
+
+    | Option | Default | Description |
+    |--------|---------|-------------|
+    | `-e, --export <name>` | `AppRouter` | Name of the exported router type |
+    | `-o, --output <file>` | `openapi.json` | Output file path |
+    | `--title <text>` | `tRPC API` | OpenAPI `info.title` |
+    | `--version <ver>` | `0.0.0` | OpenAPI `info.version` |
+
+    ```bash
+    pnpm exec trpc-openapi ./src/server/router.ts -o api.json --title "My API" --version 1.0.0
+    ```
+  </Tab>
+  <Tab title="Programmatic">
+    ```ts title="scripts/generate-openapi.ts"
+    import { generateOpenAPIDocument } from '@trpc/openapi';
+
+    const doc = generateOpenAPIDocument('./src/server/router.ts', {
+      exportName: 'AppRouter',
+      title: 'My API',
+      version: '1.0.0',
+    });
+    ```
+  </Tab>
+</Tabs>
+
+## Generate a client from the spec
+
+Any OpenAPI client generator works with the spec. The most tested integration is with [Hey API](https://heyapi.dev/openapi-ts/get-started).
+
+The mapping from tRPC procedures to HTTP endpoints is:
+
+- **Queries** → `GET /procedure.path`
+- **Mutations** → `POST /procedure.path`
+- **Subscriptions** → excluded (SSE coming soon)
+
+### Hey API (TypeScript)
+
+Install the dependencies:
+
+```bash
+pnpm add @trpc/openapi @hey-api/openapi-ts
+```
+
+The `@trpc/openapi/heyapi` package provides a `configureTRPCHeyApiClient` helper that configures request serialization, response parsing, and error deserialization so the generated SDK works correctly with tRPC endpoints.
+
+<Tabs>
+  <Tab title="Without a transformer">
+    Generate the client:
+
+    ```bash
+    pnpm exec openapi-ts -i openapi.json -o ./generated
+    ```
+
+    Configure at runtime:
+
+    ```ts title="src/usage.ts"
+    import { configureTRPCHeyApiClient } from '@trpc/openapi/heyapi';
+    import { client } from './generated/client.gen';
+    import { Sdk } from './generated/sdk.gen';
+
+    configureTRPCHeyApiClient(client, {
+      baseUrl: 'http://localhost:3000',
+    });
+    const sdk = new Sdk({ client });
+
+    const result = await sdk.greeting({ query: { input: { name: 'World' } } });
+    const user = await sdk.user.create({ body: { name: 'Bob', age: 30 } });
+    ```
+  </Tab>
+  <Tab title="With a transformer (superjson, devalue, etc.)">
+    <Warning>
+      If your backend uses a data transformer like `superjson`, you must pass it to the client config. Without this, `Date`, `Map`, `Set`, and other non-JSON types may be silently wrong.
+    </Warning>
+
+    Generate the client programmatically to ensure type correctness:
+
+    ```ts title="src/client.ts"
+    import { createClient } from '@hey-api/openapi-ts';
+    import { createTRPCHeyApiTypeResolvers } from '@trpc/openapi/heyapi';
+
+    const openApiJson = './path/to/openapi.json';
+    const outputDir = './generated';
+
+    await createClient({
+      input: openApiJson,
+      output: outputDir,
+      plugins: [
+        {
+          name: '@hey-api/typescript',
+          '~resolvers': createTRPCHeyApiTypeResolvers(),
+        },
+        {
+          name: '@hey-api/sdk',
+          operations: { strategy: 'single' },
+        },
+      ],
+    });
+    ```
+
+    Configure at runtime with your transformer:
+
+    ```ts title="src/usage.ts"
+    import { configureTRPCHeyApiClient } from '@trpc/openapi/heyapi';
+    import superjson from 'superjson';
+    import { client } from './generated/client.gen';
+
+    configureTRPCHeyApiClient(client, {
+      baseUrl: 'http://localhost:3000',
+      transformer: superjson,
+    });
+    const sdk = new Sdk({ client });
+
+    const event = await sdk.getEvent({
+      query: { input: { id: 'evt_1', at: new Date('2025-06-15T10:00:00Z') } },
+    });
+    // event.data.result.data.at is a Date object
+    ```
+  </Tab>
+</Tabs>
+
+### Using a different generator or language
+
+The generated spec works with any OpenAPI-compatible client generator. To integrate correctly with tRPC's protocol, the generated client must:
+
+- **Transformers** — if your tRPC API uses a transformer, serialize inputs and deserialize outputs using the same format.
+- **Query inputs** — `GET` requests encode input as `?input=<JSON>`, not as individual query parameters.
+
+## Transformers
+
+tRPC [data transformers](/advanced/data-transformers) let you send rich types like `Date`, `Map`, `Set`, and `BigInt` over the wire. Any transformer that implements the `TRPCDataTransformer` interface (`serialize` / `deserialize`) works with `configureTRPCHeyApiClient`.
+
+<AccordionGroup>
+  <Accordion title="SuperJSON">
+    The most popular transformer for TypeScript-to-TypeScript setups. Handles `Date`, `Map`, `Set`, `BigInt`, `RegExp`, and more.
+
+    ```bash
+    pnpm add superjson
+    ```
+
+    ```ts title="src/server.ts"
+    import { initTRPC } from '@trpc/server';
+    import superjson from 'superjson';
+
+    const t = initTRPC.create({ transformer: superjson });
+    ```
+
+    ```ts title="src/client.ts"
+    import { configureTRPCHeyApiClient } from '@trpc/openapi/heyapi';
+    import superjson from 'superjson';
+    import { client } from './generated/client.gen';
+
+    configureTRPCHeyApiClient(client, {
+      baseUrl: 'http://localhost:3000',
+      transformer: superjson,
+    });
+    ```
+  </Accordion>
+  <Accordion title="MongoDB Extended JSON v2 (EJSON)">
+    A good choice when you need cross-language support. Available in C, C#, C++, Go, Java, Node.js, Perl, PHP, Python, Ruby, and Scala.
+
+    ```bash
+    pnpm add bson
+    ```
+
+    ```ts title="src/transformer.ts"
+    import { EJSON } from 'bson';
+    import type { TRPCDataTransformer } from '@trpc/server';
+
+    export const ejsonTransformer: TRPCDataTransformer = {
+      serialize: (value) => EJSON.serialize(value),
+      deserialize: (value) => EJSON.deserialize(value as Document),
+    };
+    ```
+
+    ```ts title="src/client.ts"
+    import { configureTRPCHeyApiClient } from '@trpc/openapi/heyapi';
+    import { client } from './generated/client.gen';
+    import { ejsonTransformer } from './transformer';
+
+    configureTRPCHeyApiClient(client, {
+      baseUrl: 'http://localhost:3000',
+      transformer: ejsonTransformer,
+    });
+    ```
+  </Accordion>
+  <Accordion title="Custom transformer">
+    Any object with `serialize` and `deserialize` methods works:
+
+    ```ts
+    import type { TRPCDataTransformer } from '@trpc/server';
+
+    const myTransformer: TRPCDataTransformer = {
+      serialize: (value) => {
+        /* encode rich types */
+      },
+      deserialize: (value) => {
+        /* decode them back */
+      },
+    };
+    ```
+
+    Pass it to both `initTRPC.create({ transformer })` on the server and `configureTRPCHeyApiClient(client, { transformer })` on the client.
+  </Accordion>
+</AccordionGroup>
+
+## API changelog and breaking-change checks
+
+After generating OpenAPI specs, compare two versions with [`oasdiff`](https://github.com/oasdiff/oasdiff) to detect breaking changes before releasing.
+
+```sh
+# Get a complete changelog including minor and breaking changes
+oasdiff changelog openapi.old.json openapi.new.json
+
+# List only breaking changes
+oasdiff breaking openapi.old.json openapi.new.json
+```
+
+Example output:
+
+```text
+3 changes: 2 error, 0 warning, 1 info
+error [new-required-request-property] in API POST /createEvent
+  added the new required request property 'location'
+error [api-path-removed-without-deprecation] in API GET /getBigInt
+  api path removed without deprecation
+info [endpoint-added] in API GET /health
+  endpoint added
+```
+
+## Full example
+
+For a complete runnable project, see the [openapi-codegen example](https://github.com/trpc/trpc/tree/main/examples/openapi-codegen).

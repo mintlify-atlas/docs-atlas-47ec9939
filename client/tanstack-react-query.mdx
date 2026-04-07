@@ -1,0 +1,419 @@
+---
+title: "TanStack React Query"
+description: "The recommended tRPC React integration — a TanStack Query-native adapter using queryOptions, mutationOptions, and query key factories."
+---
+
+This is the recommended way to use tRPC with React. Instead of wrapping React Query hooks, it generates thin, type-safe factories — `queryOptions`, `mutationOptions`, `queryKey`, and more — that you pass directly to standard TanStack Query hooks. This keeps your code closer to idiomatic TanStack Query while preserving full type safety.
+
+<Tip>
+  If you're starting a new project, use this integration. If you're on `@trpc/react-query`, see [migrating from the classic integration](#migrating-from-the-classic-integration).
+</Tip>
+
+## Installation
+
+```bash
+npm install @trpc/server @trpc/client @trpc/tanstack-react-query @tanstack/react-query
+```
+
+## Setup
+
+<Steps>
+  <Step title="Export your AppRouter type">
+    Export the `AppRouter` type from your server:
+
+    ```typescript
+    // server/router.ts
+    import { initTRPC } from '@trpc/server';
+    import { z } from 'zod';
+
+    const t = initTRPC.create();
+
+    const appRouter = t.router({
+      getUser: t.procedure.input(z.object({ id: z.string() })).query(() => ({ name: 'foo' })),
+      createUser: t.procedure.input(z.object({ name: z.string() })).mutation(() => 'bar'),
+    });
+
+    export type AppRouter = typeof appRouter;
+    ```
+  </Step>
+
+  <Step title="Create the tRPC context">
+    Use `createTRPCContext` to generate type-safe context providers and consumers:
+
+    ```typescript
+    // utils/trpc.ts
+    import { createTRPCContext } from '@trpc/tanstack-react-query';
+    import type { AppRouter } from '../server/router';
+
+    export const { TRPCProvider, useTRPC, useTRPCClient } = createTRPCContext<AppRouter>();
+    ```
+  </Step>
+
+  <Step title="Add providers">
+    Create a tRPC client and wrap your app with `TRPCProvider` and `QueryClientProvider`:
+
+    ```tsx
+    // components/App.tsx
+    import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+    import { createTRPCClient, httpBatchLink } from '@trpc/client';
+    import { useState } from 'react';
+    import type { AppRouter } from '../server/router';
+    import { TRPCProvider } from '../utils/trpc';
+
+    function makeQueryClient() {
+      return new QueryClient({
+        defaultOptions: {
+          queries: {
+            // With SSR, we usually want to set some default staleTime
+            // above 0 to avoid refetching immediately on the client
+            staleTime: 60 * 1000,
+          },
+        },
+      });
+    }
+
+    let browserQueryClient: QueryClient | undefined = undefined;
+
+    function getQueryClient() {
+      if (typeof window === 'undefined') {
+        // Server: always make a new query client
+        return makeQueryClient();
+      } else {
+        // Browser: make a new query client if we don't already have one
+        if (!browserQueryClient) browserQueryClient = makeQueryClient();
+        return browserQueryClient;
+      }
+    }
+
+    export function App() {
+      const queryClient = getQueryClient();
+      const [trpcClient] = useState(() =>
+        createTRPCClient<AppRouter>({
+          links: [
+            httpBatchLink({
+              url: 'http://localhost:2022',
+            }),
+          ],
+        }),
+      );
+
+      return (
+        <QueryClientProvider client={queryClient}>
+          <TRPCProvider trpcClient={trpcClient} queryClient={queryClient}>
+            {/* Your app here */}
+          </TRPCProvider>
+        </QueryClientProvider>
+      );
+    }
+    ```
+  </Step>
+
+  <Step title="Fetch data">
+    Use `useTRPC()` to get the tRPC proxy, then pass factory results directly to TanStack Query hooks:
+
+    ```tsx
+    // components/user-list.tsx
+    import { useMutation, useQuery } from '@tanstack/react-query';
+    import { useTRPC } from '../utils/trpc';
+
+    export default function UserList() {
+      const trpc = useTRPC();
+
+      const userQuery = useQuery(trpc.getUser.queryOptions({ id: 'id_bilbo' }));
+      const userCreator = useMutation(trpc.createUser.mutationOptions());
+
+      return (
+        <div>
+          <p>{userQuery.data?.name}</p>
+
+          <button onClick={() => userCreator.mutate({ name: 'Frodo' })}>
+            Create Frodo
+          </button>
+        </div>
+      );
+    }
+    ```
+  </Step>
+</Steps>
+
+## Setup without React context (SPA / Vite)
+
+For client-side-only apps, you can create the `QueryClient` and tRPC client as module-level singletons and skip the React context setup:
+
+```typescript
+// utils/trpc.ts
+import { QueryClient } from '@tanstack/react-query';
+import { createTRPCClient, httpBatchLink } from '@trpc/client';
+import { createTRPCOptionsProxy } from '@trpc/tanstack-react-query';
+import type { AppRouter } from '../server/router';
+
+export const queryClient = new QueryClient();
+
+const trpcClient = createTRPCClient<AppRouter>({
+  links: [httpBatchLink({ url: 'http://localhost:2022' })],
+});
+
+export const trpc = createTRPCOptionsProxy<AppRouter>({
+  client: trpcClient,
+  queryClient,
+});
+```
+
+```tsx
+// components/App.tsx
+import { QueryClientProvider } from '@tanstack/react-query';
+import { queryClient } from '../utils/trpc';
+
+export function App() {
+  return (
+    <QueryClientProvider client={queryClient}>
+      {/* Your app here */}
+    </QueryClientProvider>
+  );
+}
+```
+
+## Query options pattern
+
+The core of this integration is the options-factory pattern. Each procedure exposes methods that return options objects you pass to TanStack Query hooks or query client methods.
+
+### `queryOptions`
+
+Available on all query procedures. Wraps TanStack's `queryOptions` function with typed input and output:
+
+```typescript
+import { useQuery } from '@tanstack/react-query';
+import { useTRPC } from './trpc';
+
+function Component() {
+  const trpc = useTRPC();
+
+  const userQuery = useQuery(
+    trpc.getUser.queryOptions(
+      { id: 'foo' },
+      {
+        // Any TanStack React Query options
+        staleTime: 1000,
+      },
+    ),
+  );
+}
+```
+
+To conditionally disable a query in a type-safe way, use `skipToken` from `@tanstack/react-query`:
+
+```typescript
+import { useQuery, skipToken } from '@tanstack/react-query';
+import { useTRPC } from './trpc';
+
+function Component() {
+  const trpc = useTRPC();
+
+  const query = useQuery(
+    trpc.user.details.queryOptions(
+      user?.id && project?.id
+        ? { userId: user.id, projectId: project.id }
+        : skipToken,
+    ),
+  );
+}
+```
+
+The result is compatible with `useQuery`, `useSuspenseQuery`, and query client methods like `fetchQuery`, `prefetchQuery`, and `invalidateQueries`.
+
+### `infiniteQueryOptions`
+
+Available on query procedures that accept a `cursor` input. Wraps TanStack's `infiniteQueryOptions`:
+
+```typescript
+const infiniteQueryOptions = trpc.path.to.query.infiniteQueryOptions(
+  {
+    /** input (excluding cursor) */
+  },
+  {
+    getNextPageParam: (lastPage) => lastPage.nextCursor,
+  },
+);
+```
+
+### `mutationOptions`
+
+Available on all mutation procedures. Returns typed options for `useMutation`:
+
+```typescript
+import { useMutation } from '@tanstack/react-query';
+import { useTRPC } from './trpc';
+
+function Component() {
+  const trpc = useTRPC();
+
+  const mutation = useMutation(
+    trpc.createUser.mutationOptions({
+      onSuccess: (data) => {
+        console.log('created user:', data);
+      },
+    }),
+  );
+}
+```
+
+### `subscriptionOptions`
+
+Available on all subscription procedures. Requires either `httpSubscriptionLink` or `wsLink` in your client. Pass the result to `useSubscription` from `@trpc/tanstack-react-query`:
+
+```tsx
+import { useSubscription } from '@trpc/tanstack-react-query';
+import { useTRPC } from './trpc';
+
+function SubscriptionExample() {
+  const trpc = useTRPC();
+
+  const subscription = useSubscription(
+    trpc.path.to.subscription.subscriptionOptions(
+      { /** input */ },
+      {
+        enabled: true,
+        onStarted: () => {
+          // subscription started
+        },
+        onData: (data) => {
+          // handle incoming data
+        },
+        onError: (error) => {
+          // handle error
+        },
+      },
+    ),
+  );
+
+  // subscription.data — the last received value
+  // subscription.error — the last received error
+  // subscription.status — 'idle' | 'connecting' | 'pending' | 'error'
+  // subscription.reset() — reset the subscription
+}
+```
+
+## Query keys
+
+### `queryKey`
+
+Get the query key for a procedure in a type-safe way. Use it with any query client method:
+
+```typescript
+const queryClient = useQueryClient();
+const trpc = useTRPC();
+
+// Invalidate a specific query
+queryClient.invalidateQueries({ queryKey: trpc.getUser.queryKey({ id: 'foo' }) });
+
+// Match all queries under a router using pathKey
+queryClient.invalidateQueries({ queryKey: trpc.router.pathKey() });
+
+// Match all tRPC queries
+queryClient.invalidateQueries({ queryKey: trpc.pathKey() });
+```
+
+### `queryFilter`
+
+Create typed [query filters](https://tanstack.com/query/latest/docs/framework/react/guides/filters#query-filters) for use with query client methods:
+
+```typescript
+const queryClient = useQueryClient();
+const trpc = useTRPC();
+
+queryClient.invalidateQueries(
+  trpc.path.to.query.queryFilter(
+    { /** input */ },
+    {
+      predicate: (query) => !!query.state.data,
+    },
+  ),
+);
+```
+
+## Invalidating queries after mutations
+
+A common pattern is to invalidate queries after a successful mutation:
+
+```tsx
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useTRPC } from '../utils/trpc';
+
+export function CreatePost() {
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
+
+  const createPost = useMutation(
+    trpc.post.create.mutationOptions({
+      async onSuccess() {
+        // Invalidate the post list so it refetches
+        await queryClient.invalidateQueries({
+          queryKey: trpc.post.list.queryKey(),
+        });
+      },
+    }),
+  );
+
+  return (
+    <button onClick={() => createPost.mutate({ title: 'New post' })}>
+      Create post
+    </button>
+  );
+}
+```
+
+## Inferring types
+
+To infer input and output types for a procedure:
+
+```typescript
+import type { inferInput, inferOutput } from '@trpc/tanstack-react-query';
+import { useTRPC } from './trpc';
+
+function Component() {
+  const trpc = useTRPC();
+
+  type Input = inferInput<typeof trpc.path.to.procedure>;
+  type Output = inferOutput<typeof trpc.path.to.procedure>;
+}
+```
+
+For router-level inference, use the same helpers as the vanilla client:
+
+```typescript
+import type { inferRouterInputs, inferRouterOutputs } from '@trpc/server';
+import type { AppRouter } from './server/router';
+
+export type Inputs = inferRouterInputs<AppRouter>;
+export type Outputs = inferRouterOutputs<AppRouter>;
+```
+
+## Accessing the tRPC client directly
+
+If you set up with React context, use `useTRPCClient` to access the underlying vanilla client:
+
+```tsx
+import { useTRPCClient } from './trpc';
+
+async function Component() {
+  const trpcClient = useTRPCClient();
+
+  const result = await trpcClient.getUser.query({ id: '1' });
+}
+```
+
+If you used the singleton pattern, import the client directly from your `utils/trpc.ts` module.
+
+## Migrating from the classic integration
+
+The main differences from `@trpc/react-query`:
+
+| Classic (`@trpc/react-query`) | New (`@trpc/tanstack-react-query`) |
+|-------------------------------|-------------------------------------|
+| `createTRPCReact<AppRouter>()` | `createTRPCContext<AppRouter>()` |
+| `trpc.getUser.useQuery(input)` | `useQuery(trpc.getUser.queryOptions(input))` |
+| `trpc.createUser.useMutation()` | `useMutation(trpc.createUser.mutationOptions())` |
+| `trpc.useUtils().invalidate()` | `queryClient.invalidateQueries({ queryKey: trpc.path.queryKey() })` |
+| `trpc.Provider` + `QueryClientProvider` | `TRPCProvider` + `QueryClientProvider` |
+
+The new integration removes the custom hook wrappers and delegates entirely to standard TanStack Query hooks. This means you can use `useSuspenseQuery`, `useInfiniteQuery`, `useSuspenseInfiniteQuery`, and any other TanStack Query hook directly with the options factories.

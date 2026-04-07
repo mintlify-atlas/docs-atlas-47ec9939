@@ -1,0 +1,137 @@
+{
+  "projectType": "framework",
+  "projectName": "tRPC",
+  "projectDescription": "End-to-end typesafe API framework for TypeScript that eliminates schemas and code generation by sharing types directly between server and client.",
+  "theme": "luma",
+  "primaryColor": "#3d8dcc",
+  "lightColor": "#9ccce4",
+  "darkColor": null,
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "quickstart",
+              "concepts"
+            ]
+          },
+          {
+            "group": "Server",
+            "pages": [
+              "server/routers",
+              "server/procedures",
+              "server/context",
+              "server/middlewares",
+              "server/validators",
+              "server/error-handling",
+              "server/subscriptions"
+            ]
+          },
+          {
+            "group": "Client",
+            "pages": [
+              "client/vanilla",
+              "client/links",
+              "client/react-query",
+              "client/tanstack-react-query"
+            ]
+          },
+          {
+            "group": "Adapters",
+            "pages": [
+              "adapters/overview",
+              "adapters/express",
+              "adapters/fastify",
+              "adapters/nextjs",
+              "adapters/fetch",
+              "adapters/aws-lambda",
+              "adapters/standalone"
+            ]
+          },
+          {
+            "group": "Advanced",
+            "pages": [
+              "advanced/data-transformers",
+              "advanced/authorization",
+              "advanced/metadata",
+              "advanced/error-formatting",
+              "advanced/caching",
+              "advanced/websockets"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "Integrations & Examples",
+        "groups": [
+          {
+            "group": "Framework Integrations",
+            "pages": [
+              "integrations/nextjs-app-router",
+              "integrations/nextjs-pages-router",
+              "integrations/openapi"
+            ]
+          },
+          {
+            "group": "Examples & Resources",
+            "pages": [
+              "examples/example-apps",
+              "examples/migration-v10-to-v11",
+              "examples/faq"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "Full end-to-end type safety with TypeScript inference — no schemas, no code generation",
+    "Procedures: query, mutation, and subscription types with input validation",
+    "Composable middleware with context injection",
+    "Multiple framework adapters: Express, Fastify, Next.js, AWS Lambda, Fetch, Node HTTP",
+    "React Query integration for seamless data fetching in React/Next.js",
+    "Request batching for combining multiple calls into one HTTP request",
+    "WebSocket and SSE support for real-time subscriptions",
+    "Zero runtime dependencies on the client side"
+  ],
+  "publicApiSurface": [
+    "initTRPC",
+    "initTRPC.context()",
+    "initTRPC.meta()",
+    "initTRPC.create()",
+    "t.router()",
+    "t.procedure",
+    "t.procedure.query()",
+    "t.procedure.mutation()",
+    "t.procedure.subscription()",
+    "t.procedure.input()",
+    "t.procedure.output()",
+    "t.middleware()",
+    "t.mergeRouters()",
+    "t.createCallerFactory()",
+    "createTRPCClient()",
+    "createTRPCReact()",
+    "httpLink()",
+    "httpBatchLink()",
+    "httpBatchStreamLink()",
+    "httpSubscriptionLink()",
+    "wsLink()",
+    "splitLink()",
+    "loggerLink()",
+    "retryLink()",
+    "localLink()",
+    "createHTTPServer()",
+    "createExpressMiddleware()",
+    "fastifyTRPCPlugin()",
+    "fetchRequestHandler()",
+    "awsLambdaRequestHandler()",
+    "nodeHTTPRequestHandler()",
+    "TRPCError",
+    "inferRouterInputs<TRouter>",
+    "inferRouterOutputs<TRouter>"
+  ]
+}

@@ -1,0 +1,187 @@
+---
+title: "FAQ"
+description: "Answers to frequently asked questions about tRPC, including compatibility, production readiness, authentication, and file uploads."
+---
+
+Collection of frequently asked questions. If your question isn't answered here, check [GitHub Discussions](https://github.com/trpc/trpc/discussions) or the [tRPC Discord](https://trpc.io/discord).
+
+<AccordionGroup>
+
+<Accordion title="Can I use tRPC without React?">
+  Yes. tRPC has a vanilla client (`@trpc/client`) that works in any JavaScript environment — Node.js, Bun, Deno, Cloudflare Workers, and non-React frameworks. The React-specific packages (`@trpc/react-query`, `@trpc/tanstack-react-query`, `@trpc/next`) are optional.
+
+  ```ts
+  import { createTRPCClient, httpBatchLink } from '@trpc/client';
+  import type { AppRouter } from './server';
+
+  const client = createTRPCClient<AppRouter>({
+    links: [httpBatchLink({ url: 'http://localhost:3000/api/trpc' })],
+  });
+
+  const result = await client.hello.query({ text: 'world' });
+  ```
+
+  See the [minimal Node.js example](https://github.com/trpc/trpc/tree/main/examples/minimal) for a full reference.
+</Accordion>
+
+<Accordion title="Does tRPC work with GraphQL?">
+  tRPC and GraphQL are separate solutions to the same problem of typed API communication. You can use them together in the same project — for example, a Next.js app that uses tRPC for internal server-to-client calls and GraphQL for a public API — but there is no built-in tRPC–GraphQL bridge.
+
+  If you need to expose a GraphQL API from a tRPC router, consider generating an OpenAPI spec from your router (see [@trpc/openapi](/integrations/openapi)) and using a GraphQL-from-REST tool, or maintaining both APIs separately.
+</Accordion>
+
+<Accordion title="How does tRPC compare to REST?">
+  tRPC is not a replacement for REST in the traditional sense. It is a library for building typesafe APIs between a TypeScript server and TypeScript client within the same codebase or monorepo. REST is an architectural style for HTTP APIs that can be consumed by any client.
+
+  Key differences:
+
+  - **Type safety** — tRPC propagates TypeScript types end-to-end with no code generation. REST requires a separate schema (OpenAPI) and client generation step.
+  - **Discoverability** — REST APIs are language-agnostic and can be consumed by any HTTP client. tRPC works best when both sides are TypeScript.
+  - **Interoperability** — tRPC can expose a REST/OpenAPI interface via `@trpc/openapi` when public access is needed.
+  - **Overhead** — tRPC has near-zero runtime overhead since it's primarily a type-level abstraction over HTTP.
+</Accordion>
+
+<Accordion title="Can I use tRPC with non-TypeScript clients?">
+  Yes, but you lose the main benefit of tRPC (end-to-end type safety). There are two approaches:
+
+  1. **OpenAPI** — use `@trpc/openapi` to generate an OpenAPI 3.1 spec from your router, then generate a typed client in any language (Go, Python, Java, etc.) using any OpenAPI client generator.
+  2. **Raw HTTP** — tRPC procedures are accessible over plain HTTP. Queries are `GET /api/trpc/procedure.name?input=<JSON>` and mutations are `POST /api/trpc/procedure.name` with a JSON body.
+
+  See [OpenAPI](/integrations/openapi) for the recommended approach when non-TypeScript clients are required.
+</Accordion>
+
+<Accordion title="Is tRPC production-ready?">
+  Yes. tRPC is stable and used in production by many companies, including [Netflix](https://netflix.com) and [Pleo](https://pleo.io). The project follows strict semantic versioning — breaking changes are only introduced in major releases, and TypeScript type changes are treated as public API.
+
+  Features marked `unstable_` may change in minor releases but are still considered safe to use in production. Features marked `experimental_` are less stable and may be changed or removed without notice.
+</Accordion>
+
+<Accordion title="How does tRPC handle file uploads?">
+  tRPC v11 supports multipart form data out of the box. You can accept `FormData` in a procedure and access uploaded files without any extra packages.
+
+  ```ts
+  import { initTRPC } from '@trpc/server';
+  import { z } from 'zod';
+
+  const t = initTRPC.create();
+
+  export const appRouter = t.router({
+    upload: t.procedure
+      .input(z.instanceof(FormData))
+      .mutation(async ({ input }) => {
+        const file = input.get('file') as File;
+        // process file...
+        return { name: file.name, size: file.size };
+      }),
+  });
+  ```
+
+  See the [next-formdata example](https://github.com/trpc/trpc/tree/main/examples/next-formdata) for a complete example with React Hook Form and Zod validation.
+</Accordion>
+
+<Accordion title="What validators work with tRPC?">
+  tRPC works with any validator that can parse and validate inputs. The most commonly used ones are:
+
+  - **[Zod](https://zod.dev)** — the recommended choice, widely used in the tRPC ecosystem
+  - **[Yup](https://github.com/jquense/yup)** — popular schema validation library
+  - **[Valibot](https://valibot.dev)** — small bundle size, tree-shakeable
+  - **[ArkType](https://arktype.io)** — high performance, runtime type checking
+  - **Custom** — any function that throws on invalid input or returns a parsed value
+
+  tRPC uses the validator's `.parse()` method (or a compatible interface) to validate procedure inputs. If your validator has a different API you can wrap it in a thin adapter.
+</Accordion>
+
+<Accordion title="How do I add authentication?">
+  tRPC handles authentication through [context](/server/context) and [middlewares](/server/middlewares). The typical pattern is:
+
+  1. Inject the user or session into your tRPC context from the request.
+  2. Create a `protectedProcedure` base procedure that uses a middleware to enforce authentication.
+
+  ```ts title="server/trpc.ts"
+  import { initTRPC, TRPCError } from '@trpc/server';
+  import { createTRPCContext } from './context';
+
+  const t = initTRPC
+    .context<Awaited<ReturnType<typeof createTRPCContext>>>()
+    .create();
+
+  export const publicProcedure = t.procedure;
+
+  export const protectedProcedure = t.procedure.use((opts) => {
+    if (!opts.ctx.user) {
+      throw new TRPCError({ code: 'UNAUTHORIZED' });
+    }
+    return opts.next({
+      ctx: {
+        ...opts.ctx,
+        user: opts.ctx.user, // narrowed to non-nullable
+      },
+    });
+  });
+  ```
+
+  See the [authorization docs](/advanced/authorization) for a full guide including session-based, JWT, and third-party auth provider patterns.
+</Accordion>
+
+<Accordion title="Can I use tRPC with WebSockets only?">
+  Yes. The `wsLink` lets you route all tRPC calls over a WebSocket connection instead of HTTP.
+
+  ```ts
+  import { createTRPCClient, wsLink, createWSClient } from '@trpc/client';
+  import type { AppRouter } from './server';
+
+  const wsClient = createWSClient({ url: 'ws://localhost:3001' });
+
+  const client = createTRPCClient<AppRouter>({
+    links: [wsLink({ client: wsClient })],
+  });
+  ```
+
+  You can also use a split link to route queries and mutations over HTTP and subscriptions over WebSockets, which is the pattern used in the [WebSockets starter example](https://github.com/trpc/examples-next-prisma-websockets-starter).
+
+  Alternatively, tRPC v11 supports Server-Sent Events (SSE) via `httpSubscriptionLink` as a simpler alternative to WebSockets for subscriptions.
+</Accordion>
+
+<Accordion title="I'm getting `any` types everywhere. What's wrong?">
+  This is almost always a TypeScript configuration issue. Check these in order:
+
+  1. Make sure `"strict": true` (or at minimum `"strictNullChecks": true`) is set in your `tsconfig.json`.
+  2. Make sure all `@trpc/*` package versions match in your `package.json`.
+  3. Make sure you are using TypeScript 5.7.2 or higher.
+  4. Make sure your editor is using the workspace TypeScript version, not a bundled one.
+
+  For VSCode, add this to `.vscode/settings.json`:
+
+  ```json
+  {
+    "typescript.tsdk": "node_modules/typescript/lib",
+    "typescript.enablePromptUseWorkspaceTsdk": true
+  }
+  ```
+</Accordion>
+
+<Accordion title="Does tRPC work with Next.js App Router and React Server Components?">
+  Yes. tRPC has first-class support for the App Router. Use `createTRPCOptionsProxy` from `@trpc/tanstack-react-query` to prefetch queries in Server Components, and `useTRPC` in Client Components.
+
+  See the [Next.js App Router setup guide](/integrations/nextjs-app-router) for a full walkthrough.
+</Accordion>
+
+<Accordion title="Is a monorepo required?">
+  No. A monorepo is not required, but without one you lose the guarantee that your client and server are in sync.
+
+  One way to maintain type safety without a monorepo is to publish a private npm package containing only the types from your backend (the `AppRouter` type and any shared input/output types) and consume that package in your frontend repository.
+
+  See [this discussion](https://github.com/trpc/trpc/discussions/1860) for community approaches.
+</Accordion>
+
+<Accordion title="Can I apply a middleware to an entire router?">
+  No, but [base procedures](/server/procedures#reusable-base-procedures) achieve the same result with more flexibility. Define a `protectedProcedure` or any other reusable procedure builder that includes your middleware, and use it for all procedures in that logical group.
+
+  This is more explicit and composable than router-level middleware because each procedure's requirements are visible at its definition site.
+</Accordion>
+
+</AccordionGroup>
+
+---
+
+Have a question that isn't answered here? Open a [GitHub Discussion](https://github.com/trpc/trpc/discussions) or ask in the [tRPC Discord](https://trpc.io/discord).

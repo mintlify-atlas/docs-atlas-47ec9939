@@ -1,0 +1,190 @@
+---
+title: "Vanilla Client"
+description: "Use tRPC without a framework integration using the type-safe vanilla client."
+---
+
+The vanilla client lets you call a tRPC API from any JavaScript or TypeScript environment — a Node.js script, a server-to-server call, or a frontend that doesn't use React. It gives you full type safety and autocomplete without requiring any framework integration.
+
+## Installation
+
+Install `@trpc/client` alongside `@trpc/server`, which contains required types.
+
+<Tabs>
+  <Tab title="npm">
+    ```bash
+    npm install @trpc/server @trpc/client
+    ```
+  </Tab>
+  <Tab title="yarn">
+    ```bash
+    yarn add @trpc/server @trpc/client
+    ```
+  </Tab>
+  <Tab title="pnpm">
+    ```bash
+    pnpm add @trpc/server @trpc/client
+    ```
+  </Tab>
+</Tabs>
+
+## Setup
+
+<Steps>
+  <Step title="Export your AppRouter type">
+    The client needs your router's type to provide type safety. Export the `AppRouter` type from your server:
+
+    ```typescript
+    // server.ts
+    import { initTRPC } from '@trpc/server';
+    import { z } from 'zod';
+
+    const t = initTRPC.create();
+
+    export const appRouter = t.router({
+      getUser: t.procedure.input(z.string()).query(({ input }) => ({ id: input, name: 'Bilbo' })),
+      createUser: t.procedure.input(z.object({ name: z.string() })).mutation(({ input }) => ({ id: 'id_frodo', ...input })),
+    });
+
+    export type AppRouter = typeof appRouter;
+    ```
+
+    <Note>Only the `type` is imported on the client — no server code is ever bundled into the client.</Note>
+  </Step>
+
+  <Step title="Create the client">
+    Create a tRPC client with `createTRPCClient` and configure a [terminating link](/client/links) pointing at your API:
+
+    ```typescript
+    // client.ts
+    import { createTRPCClient, httpBatchLink } from '@trpc/client';
+    import type { AppRouter } from './server';
+
+    const client = createTRPCClient<AppRouter>({
+      links: [
+        httpBatchLink({
+          url: 'http://localhost:3000/trpc',
+
+          // You can pass any HTTP headers you wish here
+          async headers() {
+            return {
+              authorization: getAuthCookie(),
+            };
+          },
+        }),
+      ],
+    });
+    ```
+
+    Under the hood, `createTRPCClient` creates a typed [JavaScript Proxy](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Proxy) that mirrors your router's procedure tree.
+  </Step>
+
+  <Step title="Call procedures">
+    Use the client to call queries and mutations with full type safety:
+
+    ```typescript
+    // Queries use .query()
+    const bilbo = await client.getUser.query('id_bilbo');
+    // => { id: 'id_bilbo', name: 'Bilbo' }
+
+    // Mutations use .mutate()
+    const frodo = await client.createUser.mutate({ name: 'Frodo' });
+    // => { id: 'id_frodo', name: 'Frodo' }
+    ```
+  </Step>
+</Steps>
+
+## Aborting requests
+
+Pass an `AbortSignal` to cancel in-flight requests:
+
+```typescript
+const ac = new AbortController();
+
+// Cancel after 3 seconds
+setTimeout(() => ac.abort(), 3000);
+
+const result = await client.getUser.query('id_bilbo', {
+  signal: ac.signal,
+});
+```
+
+## Inferring input and output types
+
+`@trpc/server` exports helper types for extracting procedure types from your `AppRouter`. Use them to share types between your server and client without duplicating schema definitions.
+
+### Router-level inference
+
+`inferRouterInputs` and `inferRouterOutputs` produce a map of all procedure types in a router:
+
+```typescript
+import type { inferRouterInputs, inferRouterOutputs } from '@trpc/server';
+import type { AppRouter } from './server';
+
+type RouterInput = inferRouterInputs<AppRouter>;
+type RouterOutput = inferRouterOutputs<AppRouter>;
+
+type PostCreateInput = RouterInput['post']['create'];
+//   => { title: string; text: string }
+
+type PostCreateOutput = RouterOutput['post']['create'];
+//   => { id: number; title: string; text: string }
+```
+
+### Procedure-level inference
+
+When you already have a reference to a specific procedure, use `inferProcedureInput` and `inferProcedureOutput` directly:
+
+```typescript
+import type {
+  inferProcedureInput,
+  inferProcedureOutput,
+} from '@trpc/server';
+import type { AppRouter } from './server';
+
+type PostByIdInput = inferProcedureInput<AppRouter['post']['byId']>;
+type PostByIdOutput = inferProcedureOutput<AppRouter['post']['byId']>;
+```
+
+### Subscription inference
+
+For subscriptions, use `inferSubscriptionInput` and `inferSubscriptionOutput`:
+
+```typescript
+import type {
+  inferSubscriptionInput,
+  inferSubscriptionOutput,
+} from '@trpc/server';
+import type { AppRouter } from './server';
+
+type OnPostAddInput = inferSubscriptionInput<AppRouter['post']['onPostAdd']>;
+type OnPostAddOutput = inferSubscriptionOutput<AppRouter['post']['onPostAdd']>;
+```
+
+### Typing errors
+
+Use `TRPCClientError` to narrow error types and access typed error data:
+
+```typescript
+import { TRPCClientError } from '@trpc/client';
+import type { AppRouter } from './server';
+import { trpc } from './trpc';
+
+export function isTRPCClientError(
+  cause: unknown,
+): cause is TRPCClientError<AppRouter> {
+  return cause instanceof TRPCClientError;
+}
+
+async function main() {
+  try {
+    await trpc.post.byId.query('1');
+  } catch (cause) {
+    if (isTRPCClientError(cause)) {
+      // `cause` is now typed as your router's `TRPCClientError`
+      console.log('data', cause.data);
+    }
+  }
+}
+
+main();
+```

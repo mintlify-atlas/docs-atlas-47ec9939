@@ -1,0 +1,237 @@
+---
+title: "Context"
+description: "Pass per-request data like authentication state and database connections to every tRPC procedure."
+---
+
+Context is a plain object created once per request and made available to every procedure and middleware in that request. It is the standard place to put things that procedures need to share: the current user session, a database client, feature flags, etc.
+
+Setting up context involves two steps:
+
+<Steps>
+  <Step title="Define the context type">
+    Tell tRPC what shape your context has by chaining `.context<TContext>()` before `.create()`.
+  </Step>
+  <Step title="Create the context at runtime">
+    Export a `createContext` function and pass it to your adapter.
+  </Step>
+</Steps>
+
+## Defining the context type
+
+```typescript server/context.ts
+import { initTRPC } from '@trpc/server';
+import type { CreateHTTPContextOptions } from '@trpc/server/adapters/standalone';
+
+export const createContext = async (opts: CreateHTTPContextOptions) => {
+  // Example: extract a session token from the request headers
+  const token = opts.req.headers['authorization'];
+
+  return {
+    token,
+  };
+};
+
+export type Context = Awaited<ReturnType<typeof createContext>>;
+
+const t = initTRPC.context<Context>().create();
+
+t.procedure.use((opts) => {
+  opts.ctx; // { token: string | undefined } — fully typed
+
+  return opts.next();
+});
+```
+
+`Awaited<ReturnType<typeof createContext>>` infers the context type from the function. This keeps the type and the runtime value in sync automatically.
+
+## Creating the context at runtime
+
+`createContext` is called once per request. All procedures in a single batched request share the same context object.
+
+<Tabs>
+  <Tab title="HTTP adapter">
+    ```typescript server/server.ts
+    import { createHTTPHandler } from '@trpc/server/adapters/standalone';
+    import { createContext } from './context';
+    import { appRouter } from './router';
+
+    const handler = createHTTPHandler({
+      router: appRouter,
+      createContext,
+    });
+    ```
+  </Tab>
+  <Tab title="Server-side call">
+    ```typescript server/call.ts
+    import { createContext } from './context';
+    import { createCaller } from './router';
+
+    const caller = createCaller(await createContext());
+    ```
+  </Tab>
+  <Tab title="Server-side helpers (Next.js)">
+    ```typescript server/helpers.ts
+    import { createServerSideHelpers } from '@trpc/react-query/server';
+    import { createContext } from './context';
+    import { appRouter } from './router';
+
+    const helpers = createServerSideHelpers({
+      router: appRouter,
+      ctx: await createContext(),
+    });
+    ```
+  </Tab>
+</Tabs>
+
+## Example with authentication
+
+A common pattern is to look up the user in `createContext` and attach them to context. Middleware can then assert the user is present.
+
+```typescript server/context.ts
+import type { CreateHTTPContextOptions } from '@trpc/server/adapters/standalone';
+
+/**
+ * Creates context for an incoming request
+ * @see https://trpc.io/docs/v11/context
+ */
+export async function createContext(opts: CreateHTTPContextOptions) {
+  const token = opts.req.headers['authorization'];
+
+  // In a real app, you would verify the token and look up the user
+  const user = token ? { email: 'user@example.com' } : null;
+
+  return {
+    user,
+  };
+}
+
+export type Context = Awaited<ReturnType<typeof createContext>>;
+```
+
+```typescript server/trpc.ts
+import { initTRPC, TRPCError } from '@trpc/server';
+import { Context } from './context';
+
+const t = initTRPC.context<Context>().create();
+
+export const router = t.router;
+
+/**
+ * Unprotected procedure
+ */
+export const publicProcedure = t.procedure;
+
+/**
+ * Protected procedure
+ */
+export const protectedProcedure = t.procedure.use(function isAuthed(opts) {
+  if (!opts.ctx.user?.email) {
+    throw new TRPCError({
+      code: 'UNAUTHORIZED',
+    });
+  }
+  return opts.next({
+    ctx: {
+      // Infers the `user` as non-nullable
+      user: opts.ctx.user,
+    },
+  });
+});
+```
+
+## Inner and outer context
+
+For larger applications it is useful to split context creation into two layers:
+
+| Layer | Contains | When available |
+|-------|----------|----------------|
+| **Inner context** | Request-independent data (database client, config) | Always — even in tests and server-side calls |
+| **Outer context** | Request-dependent data (session from cookie, `req`/`res`) | Only when called over HTTP |
+
+```typescript server/context.ts
+import type { CreateHTTPContextOptions } from '@trpc/server/adapters/standalone';
+import { getSessionFromCookie, type Session } from './auth';
+import { db } from './db';
+
+/**
+ * Defines your inner context shape.
+ * Add fields here that the inner context brings.
+ */
+interface CreateInnerContextOptions {
+  session: Session | null;
+}
+
+/**
+ * Inner context. Will always be available in your procedures, in contrast to the outer context.
+ *
+ * Also useful for:
+ * - testing, so you don't have to mock `req`/`res`
+ * - server-side calls where we don't have `req`/`res`
+ *
+ * @see https://trpc.io/docs/v11/context#inner-and-outer-context
+ */
+export async function createContextInner(opts?: CreateInnerContextOptions) {
+  return {
+    db,
+    session: opts?.session,
+  };
+}
+
+/**
+ * Outer context. Used in the routers and will e.g. bring `req` & `res` to the context as "not `undefined`".
+ *
+ * @see https://trpc.io/docs/v11/context#inner-and-outer-context
+ */
+export async function createContext(opts: CreateHTTPContextOptions) {
+  const session = getSessionFromCookie(opts.req);
+
+  const contextInner = await createContextInner({ session });
+
+  return {
+    ...contextInner,
+    req: opts.req,
+    res: opts.res,
+  };
+}
+
+export type Context = Awaited<ReturnType<typeof createContextInner>>;
+```
+
+<Note>
+Infer your `Context` type from `createContextInner`, not `createContext`. Only what is defined in the inner context is guaranteed to be present in every procedure call.
+</Note>
+
+### Asserting `req` and `res` with a middleware
+
+If you have procedures that must run over HTTP (and therefore have `req`/`res`), build a small reusable procedure rather than checking for `undefined` in every resolver:
+
+```typescript server/trpc.ts
+import type { IncomingMessage, ServerResponse } from 'http';
+import { initTRPC } from '@trpc/server';
+
+type Context = {
+  req: IncomingMessage | undefined;
+  res: ServerResponse | undefined;
+};
+
+const t = initTRPC.context<Context>().create();
+const publicProcedure = t.procedure;
+
+export const apiProcedure = publicProcedure.use((opts) => {
+  if (!opts.ctx.req || !opts.ctx.res) {
+    throw new Error('You are missing `req` or `res` in your call.');
+  }
+  return opts.next({
+    ctx: {
+      // We overwrite the context with the truthy `req` & `res`,
+      // which will also overwrite the types used in your procedure.
+      req: opts.ctx.req,
+      res: opts.ctx.res,
+    },
+  });
+});
+```
+
+<Tip>
+Putting a large database client such as Prisma on `createContextInner` is convenient, but large generated clients can increase TypeScript type-checking overhead because they become part of your context type across all procedures. If you notice slow type-checking, consider importing the client directly at call sites instead.
+</Tip>

@@ -1,0 +1,339 @@
+---
+title: "Core concepts"
+description: "Understand the building blocks of tRPC: RPC, routers, procedures, context, middleware, and input validation."
+---
+
+## What is RPC?
+
+RPC stands for **Remote Procedure Call** — a pattern where you call a function on one machine (the server) from another (the client). With a traditional REST API you call a URL and parse a response. With RPC you call a function and receive a typed value.
+
+```typescript
+// REST — you think about URLs and HTTP verbs
+const res = await fetch('/api/users/1');
+const user = await res.json(); // type: any
+
+// RPC — you think about functions
+const user = await api.users.getById({ id: '1' }); // type: User
+```
+
+tRPC is an implementation of RPC built for TypeScript monorepos. It uses TypeScript's type system to share procedure signatures between your server and client — without code generation, schemas, or any runtime type information crossing the boundary.
+
+<Tip>
+  While you can inspect the network traffic of a tRPC app and see standard HTTP requests, you do not need to think about HTTP verbs or URL design while building. You call functions; tRPC handles the transport.
+</Tip>
+
+---
+
+## Router
+
+A **router** is a collection of procedures grouped under a common namespace. You create one with `t.router()` and nest routers to build a tree structure.
+
+```typescript server/appRouter.ts
+import { initTRPC } from '@trpc/server';
+
+const t = initTRPC.create();
+
+const userRouter = t.router({
+  list: t.procedure.query(async () => {
+    // returns all users
+  }),
+  byId: t.procedure
+    .input((val: unknown) => {
+      if (typeof val === 'string') return val;
+      throw new Error(`Invalid input: ${typeof val}`);
+    })
+    .query(async ({ input }) => {
+      // returns a single user
+    }),
+});
+
+export const appRouter = t.router({
+  user: userRouter,
+  // other namespaces...
+});
+
+export type AppRouter = typeof appRouter;
+```
+
+Procedures on nested routers are addressed with dot notation on the client:
+
+```typescript client/index.ts
+const user = await trpc.user.byId.query('1');
+const users = await trpc.user.list.query();
+```
+
+<Note>
+  Export `AppRouter` as a **type-only** export. The client imports this type at compile time — no server implementation code is included in the client bundle.
+</Note>
+
+---
+
+## Procedure
+
+A **procedure** is a single API endpoint. There are three kinds, defined by `procedure.ts` in the core package:
+
+```typescript
+export const procedureTypes = ['query', 'mutation', 'subscription'] as const;
+export type ProcedureType = (typeof procedureTypes)[number];
+```
+
+### Query
+
+Queries are for **read operations**. They map to HTTP GET requests and should not cause side effects.
+
+```typescript
+userList: publicProcedure
+  .query(async () => {
+    const users: User[] = [{ id: '1', name: 'Katt' }];
+    return users;
+  }),
+```
+
+### Mutation
+
+Mutations are for **write operations** — creating, updating, or deleting data. They map to HTTP POST requests.
+
+```typescript
+userCreate: publicProcedure
+  .input(z.object({ name: z.string() }))
+  .mutation(async (opts) => {
+    const { input } = opts;
+    const user: User = { id: '1', ...input };
+    return user;
+  }),
+```
+
+### Subscription
+
+Subscriptions stream data from the server to the client over a persistent connection (Server-Sent Events). The resolver must return an `AsyncIterable`.
+
+```typescript
+onUserCreated: publicProcedure
+  .subscription(async function* () {
+    // yield values as they become available
+    yield { id: '1', name: 'Katt' };
+  }),
+```
+
+<Tip>
+  The distinction between query and mutation is semantic. Prefer queries for reads and mutations for writes, exactly as you would with GraphQL — the naming convention makes intent clear to both developers and tooling.
+</Tip>
+
+---
+
+## Context
+
+**Context** is per-request data made available to every procedure in a router. Common uses include the authenticated user, a database connection, or request headers.
+
+You define a context factory function and pass it to your adapter. tRPC calls it once per request and injects the result into every procedure's resolver.
+
+```typescript server/context.ts
+import type { CreateHTTPContextOptions } from '@trpc/server/adapters/standalone';
+
+export type Context = {
+  user: { id: string; name: string } | null;
+};
+
+export function createContext({ req }: CreateHTTPContextOptions): Context {
+  // Parse the Authorization header
+  const token = req.headers.authorization?.split(' ')[1];
+  const user = token ? verifyToken(token) : null;
+  return { user };
+}
+```
+
+Pass the context factory to `createHTTPServer`:
+
+```typescript server/index.ts
+import { createHTTPServer } from '@trpc/server/adapters/standalone';
+import { appRouter } from './appRouter';
+import { createContext } from './context';
+
+const server = createHTTPServer({
+  router: appRouter,
+  createContext,
+});
+
+server.listen(3000);
+```
+
+Tell `initTRPC` about your context type so procedures are fully typed:
+
+```typescript server/trpc.ts
+import { initTRPC } from '@trpc/server';
+import type { Context } from './context';
+
+const t = initTRPC.context<Context>().create();
+
+export const router = t.router;
+export const publicProcedure = t.procedure;
+```
+
+Inside any procedure, `opts.ctx` now has type `Context`:
+
+```typescript
+const whoAmI = publicProcedure.query(({ ctx }) => {
+  // ctx.user is { id: string; name: string } | null
+  return ctx.user;
+});
+```
+
+---
+
+## Middleware
+
+**Middleware** lets you add reusable logic that runs before a procedure's resolver. Middlewares can read and mutate the context, short-circuit the request, or add logging and timing.
+
+Create a middleware with `t.middleware()`:
+
+```typescript server/trpc.ts
+import { initTRPC, TRPCError } from '@trpc/server';
+import type { Context } from './context';
+
+const t = initTRPC.context<Context>().create();
+
+const isAuthed = t.middleware(({ ctx, next }) => {
+  if (!ctx.user) {
+    throw new TRPCError({ code: 'UNAUTHORIZED' });
+  }
+  // Pass a narrowed context to downstream procedures
+  return next({
+    ctx: {
+      // ctx.user is now non-nullable
+      user: ctx.user,
+    },
+  });
+});
+
+export const router = t.router;
+export const publicProcedure = t.procedure;
+export const protectedProcedure = t.procedure.use(isAuthed);
+```
+
+Apply the middleware by chaining `.use()` on a procedure builder. The resulting `protectedProcedure` can be used exactly like `publicProcedure` — any procedure built from it will enforce authentication automatically:
+
+```typescript server/appRouter.ts
+import { router, publicProcedure, protectedProcedure } from './trpc';
+
+export const appRouter = router({
+  // Anyone can call this
+  userList: publicProcedure.query(async () => {
+    return [];
+  }),
+
+  // Only authenticated users can call this
+  me: protectedProcedure.query(({ ctx }) => {
+    // ctx.user is guaranteed non-null here
+    return ctx.user;
+  }),
+});
+```
+
+<Tip>
+  Build a library of composable procedure builders — `publicProcedure`, `protectedProcedure`, `adminProcedure` — each adding progressively more middleware. This pattern avoids repetition and makes authorization requirements visible at the procedure definition site.
+</Tip>
+
+---
+
+## Input validation
+
+Every procedure that accepts input must declare a **parser** using `.input()`. tRPC passes all incoming data through the parser before the resolver runs. If validation fails, tRPC rejects the request with a `BAD_REQUEST` error — the resolver never executes.
+
+You can use any supported validation library or write a custom validator.
+
+<Tabs>
+  <Tab title="Zod">
+    [Zod](https://zod.dev) is the most common choice. Pass any `ZodType` directly:
+
+    ```typescript
+    import { z } from 'zod';
+
+    userById: publicProcedure
+      .input(z.string())
+      .query(async ({ input }) => {
+        // input is string
+        return { id: input, name: 'Katt' };
+      }),
+
+    userCreate: publicProcedure
+      .input(z.object({ name: z.string() }))
+      .mutation(async ({ input }) => {
+        // input is { name: string }
+        return { id: '1', ...input };
+      }),
+    ```
+  </Tab>
+  <Tab title="Valibot">
+    [Valibot](https://valibot.dev) schemas work as drop-in replacements:
+
+    ```typescript
+    import * as v from 'valibot';
+
+    userById: publicProcedure
+      .input(v.string())
+      .query(async ({ input }) => {
+        // input is string
+        return { id: input, name: 'Katt' };
+      }),
+    ```
+  </Tab>
+  <Tab title="Yup">
+    [Yup](https://github.com/jquense/yup) schemas are also supported:
+
+    ```typescript
+    import * as yup from 'yup';
+
+    userById: publicProcedure
+      .input(yup.string().required())
+      .query(async ({ input }) => {
+        // input is string
+        return { id: input, name: 'Katt' };
+      }),
+    ```
+  </Tab>
+  <Tab title="Custom validator">
+    Write a plain function that returns the validated value or throws:
+
+    ```typescript
+    userById: publicProcedure
+      .input((val: unknown) => {
+        if (typeof val === 'string') return val;
+        throw new Error(`Invalid input: ${typeof val}`);
+      })
+      .query(async ({ input }) => {
+        // input is string — inferred from the return type above
+        return { id: input, name: 'Katt' };
+      }),
+    ```
+  </Tab>
+</Tabs>
+
+You can chain multiple `.input()` calls on the same procedure. Each parser's output type is intersected, so the resolver receives a merged object:
+
+```typescript
+// Both parsers must pass; the resolver receives { userId: string; page: number }
+const paginatedByUser = publicProcedure
+  .input(z.object({ userId: z.string() }))
+  .input(z.object({ page: z.number().int().min(1) }));
+```
+
+---
+
+## Summary
+
+| Concept | What it is |
+|---|---|
+| **Router** | A named group of procedures; routers can be nested |
+| **Procedure** | A single typed endpoint — query, mutation, or subscription |
+| **Context** | Per-request data (auth, DB) injected into every procedure |
+| **Middleware** | Reusable logic (auth checks, logging) that runs before a resolver |
+| **Input parser** | A schema or function that validates and types incoming data |
+
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Build your first tRPC API step by step.
+  </Card>
+  <Card title="Server adapters" icon="server" href="/adapters/express">
+    Deploy your router with Express, Fastify, Next.js, and more.
+  </Card>
+</CardGroup>

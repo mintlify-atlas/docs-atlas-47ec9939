@@ -1,0 +1,313 @@
+---
+title: "WebSockets"
+description: "Run tRPC over a persistent WebSocket connection for subscriptions and low-latency communication."
+---
+
+tRPC supports WebSocket transport through the `@trpc/server/adapters/ws` adapter on the server and `wsLink` on the client. WebSockets are the recommended transport for subscriptions and any scenario where low-latency, bidirectional communication matters.
+
+<Note>
+  This page covers WebSocket-specific setup. For the subscription API itself (async generators, `tracked()`, etc.), see the [subscriptions guide](/server/subscriptions).
+</Note>
+
+## Server setup
+
+<Steps>
+  <Step title="Install the ws package">
+    ```bash
+    yarn add ws
+    ```
+  </Step>
+
+  <Step title="Create the WebSocket server">
+    Use `applyWSSHandler` to attach tRPC to a `WebSocketServer` instance:
+
+    ```typescript server/wsServer.ts
+    import { applyWSSHandler } from '@trpc/server/adapters/ws';
+    import { WebSocketServer } from 'ws';
+    import { appRouter } from './routers/app';
+    import { createContext } from './trpc';
+
+    const wss = new WebSocketServer({
+      port: 3001,
+    });
+
+    const handler = applyWSSHandler({
+      wss,
+      router: appRouter,
+      createContext,
+      // Enable heartbeat messages to keep connection open (disabled by default)
+      keepAlive: {
+        enabled: true,
+        // server ping message interval in milliseconds
+        pingMs: 30000,
+        // connection is terminated if pong message is not received in this many milliseconds
+        pongWaitMs: 5000,
+      },
+    });
+
+    wss.on('connection', (ws) => {
+      console.log(`++ Connection (${wss.clients.size})`);
+      ws.once('close', () => {
+        console.log(`-- Connection (${wss.clients.size})`);
+      });
+    });
+    console.log('WebSocket Server listening on ws://localhost:3001');
+
+    process.on('SIGTERM', () => {
+      console.log('SIGTERM');
+      handler.broadcastReconnectNotification();
+      wss.close();
+    });
+    ```
+
+    `applyWSSHandler` returns a handler object with a `broadcastReconnectNotification()` method. Call it during graceful shutdown to tell all connected clients to reconnect — useful when deploying a new version.
+  </Step>
+</Steps>
+
+### WSSHandlerOptions reference
+
+| Option | Type | Description |
+|---|---|---|
+| `wss` | `WebSocketServer` | The ws server instance |
+| `router` | `AnyRouter` | Your tRPC router |
+| `createContext` | function | Context factory, receives `CreateWSSContextFnOptions` |
+| `keepAlive.enabled` | boolean | Enable ping/pong heartbeats (default: `false`) |
+| `keepAlive.pingMs` | number | Milliseconds between pings (default: `30000`) |
+| `keepAlive.pongWaitMs` | number | Milliseconds to wait for pong before terminating (default: `5000`) |
+| `prefix` | string | Only handle connections whose URL starts with this prefix |
+
+## Client setup
+
+### WebSocket-only client
+
+Use `createWSClient` to create a persistent connection, then pass it to `wsLink`:
+
+```typescript client.ts
+import { createTRPCClient, createWSClient, wsLink } from '@trpc/client';
+import type { AppRouter } from './server';
+
+// create persistent WebSocket connection
+const wsClient = createWSClient({
+  url: `ws://localhost:3001`,
+});
+
+// configure TRPCClient to use WebSockets transport
+const client = createTRPCClient<AppRouter>({
+  links: [
+    wsLink({
+      client: wsClient,
+    }),
+  ],
+});
+```
+
+### Splitting HTTP and WebSocket traffic
+
+Queries and mutations work fine over HTTP; subscriptions require WebSockets. Use `splitLink` to route each procedure type to the appropriate transport:
+
+```typescript client.ts
+import {
+  createTRPCClient,
+  createWSClient,
+  httpLink,
+  splitLink,
+  wsLink,
+} from '@trpc/client';
+import type { AppRouter } from './server';
+
+const wsClient = createWSClient({
+  url: `ws://localhost:3001`,
+});
+
+const client = createTRPCClient<AppRouter>({
+  links: [
+    splitLink({
+      condition: (op) => op.type === 'subscription',
+      // subscriptions go over WebSocket
+      true: wsLink({ client: wsClient }),
+      // queries and mutations go over HTTP
+      false: httpLink({ url: 'http://localhost:3000' }),
+    }),
+  ],
+});
+```
+
+## Authentication with connection params
+
+For web applications, cookies are sent automatically with the WebSocket handshake so no extra setup is needed. For non-browser clients (mobile apps, CLI tools, etc.), use `connectionParams` to pass credentials as the first message after the connection is established:
+
+<CodeGroup>
+
+```typescript server/context.ts
+import type { CreateWSSContextFnOptions } from '@trpc/server/adapters/ws';
+
+export const createContext = async (opts: CreateWSSContextFnOptions) => {
+  const token = opts.info.connectionParams?.token;
+
+  // [... authenticate]
+
+  return {};
+};
+
+export type Context = Awaited<ReturnType<typeof createContext>>;
+```
+
+```typescript client/trpc.ts
+import { createTRPCClient, createWSClient, wsLink } from '@trpc/client';
+import type { AppRouter } from './server';
+import superjson from 'superjson';
+
+const wsClient = createWSClient({
+  url: `ws://localhost:3000`,
+
+  connectionParams: async () => {
+    return {
+      token: 'supersecret',
+    };
+  },
+});
+
+export const trpc = createTRPCClient<AppRouter>({
+  links: [wsLink({ client: wsClient, transformer: superjson })],
+});
+```
+
+</CodeGroup>
+
+The `connectionParams` function is `async`, so you can fetch or refresh a token before the connection is opened.
+
+## Subscriptions with automatic reconnection
+
+Use the `tracked()` helper when yielding subscription events. Wrapping each event with a stable ID enables the client to automatically reconnect and resume from the last received event — even after a network interruption:
+
+```typescript server/routers/posts.ts
+import EventEmitter, { on } from 'events';
+import { initTRPC, tracked } from '@trpc/server';
+import { z } from 'zod';
+
+type Post = { id: string; title: string };
+
+const t = initTRPC.create();
+const publicProcedure = t.procedure;
+const router = t.router;
+
+const ee = new EventEmitter();
+
+export const subRouter = router({
+  onPostAdd: publicProcedure
+    .input(
+      z
+        .object({
+          // lastEventId is the last event id that the client has received
+          // On the first call, it will be whatever was passed in the initial setup
+          // If the client reconnects, it will be the last event id that the client received
+          lastEventId: z.string().nullish(),
+        })
+        .optional(),
+    )
+    .subscription(async function* (opts) {
+      if (opts.input?.lastEventId) {
+        // [...] get the posts since the last event id and yield them
+      }
+      // listen for new events
+      for await (const [data] of on(ee, 'add', {
+        // Passing the AbortSignal from the request automatically cancels the event emitter when the subscription is aborted
+        signal: opts.signal,
+      })) {
+        const post = data as Post;
+        // tracking the post id ensures the client can reconnect at any time and get the latest events since this id
+        yield tracked(post.id, post);
+      }
+    }),
+});
+```
+
+When the client reconnects, it sends the last known `lastEventId` automatically so you can replay any missed events from your data store.
+
+## WebSocket RPC message format
+
+tRPC WebSocket messages follow [JSON-RPC 2.0](https://www.jsonrpc.org/specification). This is useful when debugging at the network level.
+
+<AccordionGroup>
+  <Accordion title="Query / mutation request">
+    ```typescript
+    interface RequestMessage {
+      id: number | string;
+      jsonrpc?: '2.0';
+      method: 'query' | 'mutation';
+      params: {
+        path: string;
+        input?: unknown; // pass input of procedure, serialized by transformer
+      };
+    }
+    ```
+  </Accordion>
+
+  <Accordion title="Query / mutation response">
+    ```typescript
+    interface ResponseMessage {
+      id: number | string;
+      jsonrpc?: '2.0';
+      result: {
+        type: 'data'; // always 'data' for mutation / queries
+        data: TOutput; // output from procedure
+      };
+    }
+    ```
+  </Accordion>
+
+  <Accordion title="Start a subscription">
+    ```typescript
+    interface SubscriptionRequest {
+      id: number | string;
+      jsonrpc?: '2.0';
+      method: 'subscription';
+      params: {
+        path: string;
+        input?: unknown; // pass input of procedure, serialized by transformer
+      };
+    }
+    ```
+  </Accordion>
+
+  <Accordion title="Stop a subscription">
+    ```typescript
+    interface SubscriptionStopRequest {
+      id: number | string; // id of your created subscription
+      jsonrpc?: '2.0';
+      method: 'subscription.stop';
+    }
+    ```
+  </Accordion>
+
+  <Accordion title="Subscription response">
+    ```typescript
+    interface SubscriptionResponse {
+      id: number | string;
+      jsonrpc?: '2.0';
+      result:
+        | {
+            type: 'data';
+            data: TData; // subscription emitted data
+          }
+        | {
+            type: 'started'; // subscription started
+          }
+        | {
+            type: 'stopped'; // subscription stopped
+          };
+    }
+    ```
+  </Accordion>
+</AccordionGroup>
+
+## Graceful shutdown
+
+When your server process receives `SIGTERM`, call `broadcastReconnectNotification()` before closing the WebSocket server. This sends a `{ id: null, method: 'reconnect' }` message to all connected clients, which instructs them to reconnect — preventing dropped subscriptions during deploys:
+
+```typescript
+process.on('SIGTERM', () => {
+  handler.broadcastReconnectNotification();
+  wss.close();
+});
+```

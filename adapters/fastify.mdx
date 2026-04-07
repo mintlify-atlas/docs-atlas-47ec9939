@@ -1,0 +1,298 @@
+---
+title: "Fastify adapter"
+description: "Register tRPC as a Fastify plugin with optional WebSocket support via @fastify/websocket."
+---
+
+The Fastify adapter registers your tRPC router as a Fastify plugin. It includes built-in support for WebSocket subscriptions via `@fastify/websocket`.
+
+<Warning>
+The tRPC v11 Fastify adapter requires **Fastify v5 or higher**. Using Fastify v4 may result in requests returning empty responses without any errors.
+</Warning>
+
+## Installation
+
+<Tabs>
+  <Tab title="npm">
+    ```bash
+    npm install @trpc/server fastify zod
+    ```
+  </Tab>
+  <Tab title="yarn">
+    ```bash
+    yarn add @trpc/server fastify zod
+    ```
+  </Tab>
+  <Tab title="pnpm">
+    ```bash
+    pnpm add @trpc/server fastify zod
+    ```
+  </Tab>
+  <Tab title="bun">
+    ```bash
+    bun add @trpc/server fastify zod
+    ```
+  </Tab>
+</Tabs>
+
+## Setup
+
+<Steps>
+  <Step title="Create a tRPC router">
+    Save this as `router.ts`:
+
+    ```ts title="src/router.ts"
+    import { initTRPC } from '@trpc/server';
+    import { z } from 'zod';
+
+    type User = {
+      id: string;
+      name: string;
+      bio?: string;
+    };
+
+    const users: Record<string, User> = {};
+
+    export const t = initTRPC.create();
+
+    export const appRouter = t.router({
+      getUserById: t.procedure.input(z.string()).query((opts) => {
+        return users[opts.input]; // input type is string
+      }),
+      createUser: t.procedure
+        .input(
+          z.object({
+            name: z.string().min(3),
+            bio: z.string().max(142).optional(),
+          }),
+        )
+        .mutation((opts) => {
+          const id = Date.now().toString();
+          const user: User = { id, ...opts.input };
+          users[user.id] = user;
+          return user;
+        }),
+    });
+
+    export type AppRouter = typeof appRouter;
+    ```
+  </Step>
+
+  <Step title="Create a context function">
+    Save this as `context.ts`. The `CreateFastifyContextOptions` type exposes Fastify's `req` and `res` objects.
+
+    ```ts title="src/context.ts"
+    import type { CreateFastifyContextOptions } from '@trpc/server/adapters/fastify';
+
+    export function createContext({ req, res }: CreateFastifyContextOptions) {
+      const user = { name: req.headers.username ?? 'anonymous' };
+      return { req, res, user };
+    }
+
+    export type Context = Awaited<ReturnType<typeof createContext>>;
+    ```
+  </Step>
+
+  <Step title="Register the Fastify plugin">
+    Use `server.register()` with `fastifyTRPCPlugin`. Set `maxParamLength` to a sufficiently large value to prevent errors on large batch requests.
+
+    ```ts title="src/server.ts"
+    import {
+      fastifyTRPCPlugin,
+      FastifyTRPCPluginOptions,
+    } from '@trpc/server/adapters/fastify';
+    import fastify from 'fastify';
+    import { createContext } from './context';
+    import { appRouter, type AppRouter } from './router';
+
+    const server = fastify({
+      routerOptions: {
+        maxParamLength: 5000,
+      },
+    });
+
+    server.register(fastifyTRPCPlugin, {
+      prefix: '/trpc',
+      trpcOptions: {
+        router: appRouter,
+        createContext,
+        onError({ path, error }) {
+          console.error(`Error in tRPC handler on path '${path}':`, error);
+        },
+      } satisfies FastifyTRPCPluginOptions<AppRouter>['trpcOptions'],
+    });
+
+    (async () => {
+      try {
+        await server.listen({ port: 3000 });
+      } catch (err) {
+        server.log.error(err);
+        process.exit(1);
+      }
+    })();
+    ```
+
+    <Tip>
+    Use `satisfies FastifyTRPCPluginOptions<AppRouter>['trpcOptions']` on the `trpcOptions` object to get accurate TypeScript inference for options like `onError`. Fastify's plugin type system can make inference difficult without it.
+    </Tip>
+  </Step>
+</Steps>
+
+Your endpoints are now accessible via HTTP:
+
+| Procedure | HTTP request |
+|---|---|
+| `getUserById` | `GET http://localhost:3000/trpc/getUserById?input="userId"` |
+| `createUser` | `POST http://localhost:3000/trpc/createUser` with JSON body |
+
+## Plugin options reference
+
+| Option | Type | Required | Default | Description |
+|---|---|---|---|---|
+| `prefix` | `string` | No | `"/trpc"` | URL prefix for all tRPC routes. |
+| `useWSS` | `boolean` | No | `false` | Enable WebSocket support. Requires `@fastify/websocket` to be registered. |
+| `trpcOptions` | `FastifyHandlerOptions<AppRouter>` | Yes | — | tRPC handler options: `router`, `createContext`, `onError`, etc. |
+
+## WebSocket support
+
+The Fastify adapter supports tRPC subscriptions over WebSockets via the [`@fastify/websocket`](https://www.npmjs.com/package/@fastify/websocket) plugin.
+
+<Steps>
+  <Step title="Install @fastify/websocket">
+    ```bash
+    npm install @fastify/websocket
+    ```
+
+    The minimum supported version is `3.11.0`.
+  </Step>
+
+  <Step title="Add subscriptions to your router">
+    Subscriptions use async generators to yield values over time:
+
+    ```ts title="src/router.ts"
+    import { initTRPC } from '@trpc/server';
+
+    const t = initTRPC.create();
+
+    export const appRouter = t.router({
+      randomNumber: t.procedure.subscription(async function* () {
+        while (true) {
+          yield { randomNumber: Math.random() };
+          await new Promise((resolve) => setTimeout(resolve, 1000));
+        }
+      }),
+    });
+    ```
+  </Step>
+
+  <Step title="Register @fastify/websocket and enable useWSS">
+    ```ts title="src/server.ts"
+    import ws from '@fastify/websocket';
+    import {
+      fastifyTRPCPlugin,
+      FastifyTRPCPluginOptions,
+    } from '@trpc/server/adapters/fastify';
+    import fastify from 'fastify';
+    import { createContext } from './context';
+    import { appRouter, type AppRouter } from './router';
+
+    const server = fastify();
+
+    server.register(ws);
+
+    server.register(fastifyTRPCPlugin, {
+      useWSS: true,
+      trpcOptions: {
+        router: appRouter,
+        createContext,
+        // Enable heartbeat messages to keep the connection alive
+        keepAlive: {
+          enabled: true,
+          // server ping interval in milliseconds
+          pingMs: 30000,
+          // connection is terminated if pong is not received within this time
+          pongWaitMs: 5000,
+        },
+      } satisfies FastifyTRPCPluginOptions<AppRouter>['trpcOptions'],
+    });
+
+    (async () => {
+      try {
+        await server.listen({ port: 3000 });
+      } catch (err) {
+        server.log.error(err);
+        process.exit(1);
+      }
+    })();
+    ```
+  </Step>
+</Steps>
+
+## Full example
+
+This is the complete Fastify server from the tRPC repository, using WebSockets, a context with user data, and multiple routers:
+
+<CodeGroup>
+
+```ts title="src/server/server.ts"
+import ws from '@fastify/websocket';
+import { fastifyTRPCPlugin } from '@trpc/server/adapters/fastify';
+import fastify from 'fastify';
+import { appRouter } from './router';
+import { createContext } from './router/context';
+
+export interface ServerOptions {
+  dev?: boolean;
+  port?: number;
+  prefix?: string;
+}
+
+export function createServer(opts: ServerOptions) {
+  const dev = opts.dev ?? true;
+  const port = opts.port ?? 3000;
+  const prefix = opts.prefix ?? '/trpc';
+  const server = fastify({ logger: dev });
+
+  void server.register(ws);
+  void server.register(fastifyTRPCPlugin, {
+    prefix,
+    useWSS: true,
+    trpcOptions: { router: appRouter, createContext },
+  });
+
+  server.get('/', async () => {
+    return { hello: 'wait-on 💨' };
+  });
+
+  const stop = async () => {
+    await server.close();
+  };
+  const start = async () => {
+    try {
+      await server.listen({ port });
+      console.log('listening on port', port);
+    } catch (err) {
+      server.log.error(err);
+      process.exit(1);
+    }
+  };
+
+  return { server, start, stop };
+}
+```
+
+```ts title="src/server/router/context.ts"
+import type { CreateFastifyContextOptions } from '@trpc/server/adapters/fastify';
+
+export interface User {
+  name: string[] | string;
+}
+
+export function createContext(opts: CreateFastifyContextOptions) {
+  const user: User = { name: opts.req.headers.username ?? 'anonymous' };
+  return { req: opts.req, res: opts.res, user };
+}
+
+export type Context = Awaited<ReturnType<typeof createContext>>;
+```
+
+</CodeGroup>

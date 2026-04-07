@@ -1,0 +1,376 @@
+---
+title: "Links"
+description: "Links are middleware for the tRPC client transport layer, letting you customize how operations are sent to the server."
+---
+
+Links control how tRPC operations (queries, mutations, subscriptions) flow between the client and server. Each link does one thing: it can transform an operation, add a side-effect like logging, or send the operation over the network. You compose links into a chain, and tRPC executes them in order on the way out and in reverse on the way back.
+
+```typescript
+import { createTRPCClient, httpBatchLink, loggerLink } from '@trpc/client';
+import type { AppRouter } from './server';
+
+export const trpc = createTRPCClient<AppRouter>({
+  links: [
+    loggerLink(),
+    httpBatchLink({
+      url: 'http://localhost:3000',
+    }),
+  ],
+});
+```
+
+## Terminating links
+
+The last link in the chain is the **terminating link**. It sends the composed operation to the tRPC server and returns a result. Every `links` array must end with a terminating link — without one, the operation is never sent.
+
+`httpBatchLink` is the recommended terminating link. Other terminating links are `httpLink`, `httpBatchStreamLink`, `httpSubscriptionLink`, and `wsLink`.
+
+## Built-in links
+
+### `httpLink`
+
+Sends each tRPC operation as an individual HTTP request. Supports both GET and POST.
+
+```typescript
+import { createTRPCClient, httpLink } from '@trpc/client';
+import type { AppRouter } from './server';
+
+const client = createTRPCClient<AppRouter>({
+  links: [
+    httpLink({
+      url: 'http://localhost:3000',
+      // transformer,
+    }),
+  ],
+});
+```
+
+<Note>`httpLink` does not support subscriptions. Use `httpSubscriptionLink` or `wsLink` for subscriptions.</Note>
+
+**Options**
+
+| Option | Type | Description |
+|--------|------|-------------|
+| `url` | `string \| URL` | Base URL of your tRPC API. |
+| `headers` | `HTTPHeaders \| ((opts: { op: Operation }) => HTTPHeaders \| Promise<HTTPHeaders>)` | Static headers or a callback returning headers per request. |
+| `fetch` | `typeof fetch` | Custom fetch ponyfill. |
+| `transformer` | `DataTransformerOptions` | Data transformer — see [data transformers](/advanced/data-transformers). |
+| `methodOverride` | `'POST'` | Send all requests as POST regardless of procedure type. |
+
+---
+
+### `httpBatchLink`
+
+Batches multiple tRPC operations that fire within the same tick into a single HTTP request. This is the recommended default terminating link.
+
+```typescript
+import { createTRPCClient, httpBatchLink } from '@trpc/client';
+import type { AppRouter } from './server';
+
+const client = createTRPCClient<AppRouter>({
+  links: [
+    httpBatchLink({
+      url: 'http://localhost:3000',
+    }),
+  ],
+});
+```
+
+Wrap concurrent calls in `Promise.all` to guarantee they batch together — the following produces exactly **one** HTTP request:
+
+```typescript
+const [post1, post2, post3] = await Promise.all([
+  trpc.post.byId.query(1),
+  trpc.post.byId.query(2),
+  trpc.post.byId.query(3),
+]);
+```
+
+**Options**
+
+`httpBatchLink` accepts all `httpLink` options, plus:
+
+| Option | Type | Default | Description |
+|--------|------|---------|-------------|
+| `maxURLLength` | `number` | `Infinity` | Split batches when the URL would exceed this length. Prevents `414 URI Too Long` errors. |
+| `maxItems` | `number` | `Infinity` | Maximum number of operations per batch. Should match the server's `maxBatchSize`. |
+
+**Limiting batch size**
+
+Set `maxBatchSize` on the server to reject oversized batches, then mirror the limit on the client with `maxItems`:
+
+```typescript
+// client
+httpBatchLink({
+  url: 'http://localhost:3000',
+  maxItems: 10, // should be <= server's maxBatchSize
+})
+```
+
+---
+
+### `httpBatchStreamLink`
+
+A streaming variant of `httpBatchLink`. Responses are streamed back as they complete, so the first result is available before all batched operations finish. Useful for procedures that return async generators.
+
+```typescript
+import { createTRPCClient, httpBatchStreamLink } from '@trpc/client';
+import type { AppRouter } from './server';
+
+const client = createTRPCClient<AppRouter>({
+  links: [
+    httpBatchStreamLink({
+      url: 'http://localhost:3000',
+    }),
+  ],
+});
+```
+
+---
+
+### `httpSubscriptionLink`
+
+Sends subscriptions over [Server-Sent Events (SSE)](https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events). Use this when you want subscriptions but don't need full-duplex communication.
+
+```typescript
+import { createTRPCClient, httpBatchLink, httpSubscriptionLink, splitLink } from '@trpc/client';
+import type { AppRouter } from './server';
+
+const client = createTRPCClient<AppRouter>({
+  links: [
+    splitLink({
+      condition: (op) => op.type === 'subscription',
+      true: httpSubscriptionLink({ url: 'http://localhost:3000' }),
+      false: httpBatchLink({ url: 'http://localhost:3000' }),
+    }),
+  ],
+});
+```
+
+---
+
+### `wsLink`
+
+Sends all operations over a persistent WebSocket connection. Required for subscriptions in environments that need full-duplex communication or do not support SSE.
+
+```typescript
+import { createTRPCClient, createWSClient, wsLink } from '@trpc/client';
+import type { AppRouter } from './server';
+
+const wsClient = createWSClient({
+  url: 'ws://localhost:3000',
+});
+
+const client = createTRPCClient<AppRouter>({
+  links: [wsLink({ client: wsClient })],
+});
+```
+
+---
+
+### `splitLink`
+
+Routes operations to different link chains based on a condition. Both the `true` and `false` branches are required, and each must end with a terminating link.
+
+```typescript
+import {
+  createTRPCClient,
+  httpBatchLink,
+  httpLink,
+  splitLink,
+} from '@trpc/client';
+import type { AppRouter } from './server';
+
+const url = `http://localhost:3000`;
+
+const client = createTRPCClient<AppRouter>({
+  links: [
+    splitLink({
+      condition(op) {
+        // check for context property `skipBatch`
+        return Boolean(op.context.skipBatch);
+      },
+      // when condition is true, use normal request
+      true: httpLink({ url }),
+      // when condition is false, use batching
+      false: httpBatchLink({ url }),
+    }),
+  ],
+});
+```
+
+To skip batching for a specific call, set the context on the operation:
+
+```typescript
+const result = await proxy.posts.query(undefined, {
+  context: { skipBatch: true },
+});
+```
+
+**Options**
+
+| Option | Type | Description |
+|--------|------|-------------|
+| `condition` | `(op: Operation) => boolean` | Receives the current operation and returns `true` or `false`. |
+| `true` | `TRPCLink \| TRPCLink[]` | Link chain to use when `condition` returns `true`. |
+| `false` | `TRPCLink \| TRPCLink[]` | Link chain to use when `condition` returns `false`. |
+
+---
+
+### `loggerLink`
+
+Logs tRPC operations and their responses to the console. By default it uses a prettified format in the browser and ANSI colors in Node.js.
+
+```typescript
+import { createTRPCClient, httpBatchLink, loggerLink } from '@trpc/client';
+import type { AppRouter } from './server';
+
+const client = createTRPCClient<AppRouter>({
+  links: [
+    loggerLink({
+      enabled: (opts) =>
+        (process.env.NODE_ENV === 'development' &&
+          typeof window !== 'undefined') ||
+        (opts.direction === 'down' && opts.result instanceof Error),
+    }),
+    httpBatchLink({
+      url: 'http://localhost:3000',
+    }),
+  ],
+});
+```
+
+**Options**
+
+| Option | Type | Description |
+|--------|------|-------------|
+| `enabled` | `(opts) => boolean` | Condition to enable logging. Defaults to `true`. |
+| `logger` | `LogFn` | Custom log function, replaces the built-in logger. |
+| `console` | `ConsoleEsque` | Custom console object for the built-in logger. |
+| `colorMode` | `'ansi' \| 'css' \| 'none'` | Color mode. Defaults to `'css'` in browsers and `'ansi'` in Node.js. |
+| `withContext` | `boolean` | Include the link context in the log. |
+
+---
+
+### `retryLink`
+
+Automatically retries failed operations. The `retry` option is a function that receives the operation, the error, and the number of attempts made so far, and returns `true` to retry or `false` to stop.
+
+```typescript
+import { createTRPCClient, httpBatchLink, retryLink } from '@trpc/client';
+import type { AppRouter } from './server';
+
+const client = createTRPCClient<AppRouter>({
+  links: [
+    retryLink({
+      retry(opts) {
+        // Retry up to 3 times on network errors
+        if (opts.error.data?.code === 'INTERNAL_SERVER_ERROR') {
+          return false; // don't retry server errors
+        }
+        return opts.attempts <= 3;
+      },
+      retryDelayMs: (attempt) => attempt * 500, // 500ms, 1000ms, 1500ms
+    }),
+    httpBatchLink({ url: 'http://localhost:3000' }),
+  ],
+});
+```
+
+**Options**
+
+| Option | Type | Description |
+|--------|------|-------------|
+| `retry` | `(opts: { op, error, attempts }) => boolean` | Return `true` to retry the operation. `attempts` starts at 1 for the first retry. |
+| `retryDelayMs` | `(attempt: number) => number` | Delay in ms before the next retry. Defaults to `0`. |
+
+---
+
+### `unstable_localLink`
+
+A terminating link that calls procedures directly in the same process without going through HTTP. Useful for server-side usage, testing, and monorepo setups where the client and server share a runtime.
+
+```typescript
+import { createTRPCClient } from '@trpc/client';
+import { unstable_localLink } from '@trpc/client';
+import type { AppRouter } from './server';
+import { appRouter } from './server';
+import { createContext } from './context';
+
+const client = createTRPCClient<AppRouter>({
+  links: [
+    unstable_localLink({
+      router: appRouter,
+      createContext: () => createContext(),
+    }),
+  ],
+});
+
+// Calls the procedure directly — no HTTP request is made
+const result = await client.getUser.query('user_1');
+```
+
+<Note>
+`experimental_localLink` is a deprecated alias for `unstable_localLink`. Both work today but `unstable_localLink` is the canonical name going forward.
+</Note>
+
+**Options**
+
+| Option | Type | Description |
+|--------|------|-------------|
+| `router` | `AnyRouter` | The tRPC router instance to call procedures on. |
+| `createContext` | `() => Promise<Context>` | Returns the context for each procedure call. |
+| `onError` | `(opts) => void` | Called when a procedure throws. |
+| `transformer` | `DataTransformerOptions` | Optional transformer — use the same one as your server. |
+
+## Managing context
+
+Each operation carries a `context` object that links can read and modify. Use `op.context` inside a link to pass metadata along the chain.
+
+You set the initial context for an operation by passing a `context` option to the call:
+
+```typescript
+// Vanilla client
+const result = await client.posts.query(undefined, {
+  context: { skipBatch: true },
+});
+```
+
+## Creating a custom link
+
+A link is a function that follows the `TRPCLink` type. The structure has three levels:
+
+1. An outer function called once per app — useful for initialization and storing state.
+2. A middle function receiving `{ op, next }` — called for each operation.
+3. An observable wrapping the actual work.
+
+```typescript
+import { TRPCLink } from '@trpc/client';
+import { observable } from '@trpc/server/observable';
+import type { AppRouter } from './server';
+
+export const customLink: TRPCLink<AppRouter> = () => {
+  // called once per app — useful for storing cache, etc.
+  return ({ next, op }) => {
+    // called for each operation
+    return observable((observer) => {
+      console.log('performing operation:', op);
+      const unsubscribe = next(op).subscribe({
+        next(value) {
+          console.log('we received value', value);
+          observer.next(value);
+        },
+        error(err) {
+          console.log('we received error', err);
+          observer.error(err);
+        },
+        complete() {
+          observer.complete();
+        },
+      });
+
+      return unsubscribe;
+    });
+  };
+};
+```

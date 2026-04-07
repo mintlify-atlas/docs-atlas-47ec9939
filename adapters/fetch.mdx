@@ -1,0 +1,251 @@
+---
+title: "Fetch adapter"
+description: "Use fetchRequestHandler() to serve tRPC from any Fetch API-compatible runtime: Cloudflare Workers, Deno, Vercel Edge, Next.js App Router, and more."
+---
+
+The Fetch adapter uses the standard Web [`Request`](https://developer.mozilla.org/en-US/docs/Web/API/Request) and [`Response`](https://developer.mozilla.org/en-US/docs/Web/API/Response) APIs, making it compatible with any runtime that implements the [WinterCG Minimum Common Web Platform API](https://common-min-api.proposal.wintercg.org/) specification.
+
+## Supported runtimes and frameworks
+
+**Edge runtimes:**
+- Cloudflare Workers
+- Deno Deploy
+- Vercel Edge Runtime
+- Next.js Edge Runtime
+
+**Full-stack frameworks using Web APIs:**
+- Next.js App Router
+- Astro (SSR mode)
+- Remix
+- SolidStart
+
+## Required Web APIs
+
+tRPC's fetch adapter depends on the following globals:
+
+- `Request`, `Response`
+- `fetch`
+- `Headers`
+- `URL`
+
+If your runtime provides these, you can use `fetchRequestHandler`.
+
+## Installation
+
+<Tabs>
+  <Tab title="npm">
+    ```bash
+    npm install @trpc/server zod
+    ```
+  </Tab>
+  <Tab title="yarn">
+    ```bash
+    yarn add @trpc/server zod
+    ```
+  </Tab>
+  <Tab title="pnpm">
+    ```bash
+    pnpm add @trpc/server zod
+    ```
+  </Tab>
+  <Tab title="bun">
+    ```bash
+    bun add @trpc/server zod
+    ```
+  </Tab>
+</Tabs>
+
+<Note>
+Deno users can skip the installation step — import directly from `npm:@trpc/server`.
+</Note>
+
+## Usage
+
+`fetchRequestHandler()` takes a `Request` and returns a `Promise<Response>`. The core setup is the same across all runtimes:
+
+```ts title="server.ts"
+import { fetchRequestHandler } from '@trpc/server/adapters/fetch';
+import { createContext } from './context';
+import { appRouter } from './router';
+
+fetchRequestHandler({
+  endpoint: '/trpc',
+  req: request,           // Web API Request object
+  router: appRouter,
+  createContext,
+});
+```
+
+## Options reference
+
+| Option | Type | Description |
+|---|---|---|
+| `req` | `Request` | The incoming Web API `Request` object. Required. |
+| `endpoint` | `string` | The URL prefix where tRPC is mounted (e.g. `'/trpc'`, `'/api/trpc'`). Required. |
+| `router` | `AnyRouter` | Your tRPC app router. Required. |
+| `createContext` | `(opts: FetchCreateContextFnOptions) => Context` | Called per request. Receives `req: Request`, `resHeaders: Headers`, and `info: TRPCRequestInfo`. |
+| `onError` | `(opts) => void` | Called when a procedure throws. |
+| `responseMeta` | `(opts) => { status?, headers? }` | Customize the response status and headers. |
+
+The `createContext` function receives a `FetchCreateContextFnOptions` object:
+
+```ts title="context.ts"
+import type { FetchCreateContextFnOptions } from '@trpc/server/adapters/fetch';
+
+export function createContext({
+  req,
+  resHeaders,
+}: FetchCreateContextFnOptions) {
+  const user = { name: req.headers.get('username') ?? 'anonymous' };
+  return { req, resHeaders, user };
+}
+
+export type Context = Awaited<ReturnType<typeof createContext>>;
+```
+
+## Runtime examples
+
+### Cloudflare Workers
+
+```ts title="src/worker.ts"
+import { fetchRequestHandler } from '@trpc/server/adapters/fetch';
+import { createContext } from './context';
+import { appRouter } from './router';
+
+export default {
+  async fetch(request: Request): Promise<Response> {
+    return fetchRequestHandler({
+      endpoint: '/trpc',
+      req: request,
+      router: appRouter,
+      createContext,
+    });
+  },
+};
+```
+
+Run with `wrangler dev src/worker.ts`. Your endpoints are available at `http://localhost:8787/trpc/`.
+
+### Next.js App Router
+
+```ts title="app/api/trpc/[trpc]/route.ts"
+import { fetchRequestHandler } from '@trpc/server/adapters/fetch';
+import { createTRPCContext } from '../../trpc/init';
+import { appRouter } from '../../trpc/routers/_app';
+
+const handler = (req: Request) =>
+  fetchRequestHandler({
+    endpoint: '/api/trpc',
+    req,
+    router: appRouter,
+    createContext: createTRPCContext,
+  });
+
+export { handler as GET, handler as POST };
+```
+
+### Astro
+
+```ts title="src/pages/trpc/[trpc].ts"
+import { fetchRequestHandler } from '@trpc/server/adapters/fetch';
+import type { APIRoute } from 'astro';
+import { createContext } from '../../server/context';
+import { appRouter } from '../../server/router';
+
+export const ALL: APIRoute = (opts) => {
+  return fetchRequestHandler({
+    endpoint: '/trpc',
+    req: opts.request,
+    router: appRouter,
+    createContext,
+  });
+};
+```
+
+### Remix
+
+```ts title="app/routes/trpc.$trpc.ts"
+import type { ActionFunctionArgs, LoaderFunctionArgs } from '@remix-run/node';
+import { fetchRequestHandler } from '@trpc/server/adapters/fetch';
+import { createContext } from '~/server/context';
+import { appRouter } from '~/server/router';
+
+export const loader = async (args: LoaderFunctionArgs) => {
+  return handleRequest(args);
+};
+export const action = async (args: ActionFunctionArgs) => {
+  return handleRequest(args);
+};
+
+function handleRequest(args: LoaderFunctionArgs | ActionFunctionArgs) {
+  return fetchRequestHandler({
+    endpoint: '/trpc',
+    req: args.request,
+    router: appRouter,
+    createContext,
+  });
+}
+```
+
+### SolidStart
+
+```ts title="src/routes/api/trpc/[trpc].ts"
+import { fetchRequestHandler } from '@trpc/server/adapters/fetch';
+import type { APIEvent } from '@solidjs/start/server';
+import { createContext } from '../../server/context';
+import { appRouter } from '../../server/router';
+
+const handler = (event: APIEvent) =>
+  fetchRequestHandler({
+    endpoint: '/api/trpc',
+    req: event.request,
+    router: appRouter,
+    createContext,
+  });
+
+export { handler as GET, handler as POST };
+```
+
+### Deno Deploy
+
+Update imports to use `npm:` specifiers, then use `Deno.serve`:
+
+```ts title="server.ts"
+import { fetchRequestHandler } from 'npm:@trpc/server/adapters/fetch';
+import { createContext } from './context.ts';
+import { appRouter } from './router.ts';
+
+function handler(request: Request) {
+  return fetchRequestHandler({
+    endpoint: '/trpc',
+    req: request,
+    router: appRouter,
+    createContext,
+  });
+}
+
+Deno.serve(handler);
+```
+
+Run with `deno run --allow-net=:8000 --allow-env ./server.ts`.
+
+### Vercel Edge Runtime
+
+```ts title="server.ts"
+import { fetchRequestHandler } from '@trpc/server/adapters/fetch';
+import { createContext } from './context';
+import { appRouter } from './router';
+
+addEventListener('fetch', (event: any) => {
+  return event.respondWith(
+    fetchRequestHandler({
+      endpoint: '/trpc',
+      req: event.request,
+      router: appRouter,
+      createContext,
+    }),
+  );
+});
+```
+
+Run with `edge-runtime --listen server.ts --port 3000`.

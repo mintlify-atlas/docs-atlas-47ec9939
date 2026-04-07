@@ -1,0 +1,141 @@
+---
+title: "Caching"
+description: "Cache tRPC query responses at the HTTP layer using Cache-Control headers and responseMeta."
+---
+
+tRPC query procedures map to HTTP `GET` requests, which means they are compatible with standard HTTP caching — CDN edge caches, reverse proxies, and browser caches all work without any special integration. The `responseMeta` callback is the primary control point for setting cache headers on the server.
+
+<Warning>
+  Always be careful with caching — especially when handling personal data. Because batching is enabled by default, make sure that no personal or auth-scoped data can be included in a cached batch. Omit cache headers entirely whenever an auth cookie or `Authorization` header is present, or use a [`splitLink`](/client/links) to separate public and private requests.
+</Warning>
+
+## Setting cache headers with responseMeta
+
+Most tRPC adapters accept a `responseMeta` callback. It receives information about the current request and returns headers to attach to the HTTP response:
+
+```typescript server.ts
+import { initTRPC } from '@trpc/server';
+import { createHTTPServer } from '@trpc/server/adapters/standalone';
+import type { CreateHTTPContextOptions } from '@trpc/server/adapters/standalone';
+
+export const createContext = async (opts: CreateHTTPContextOptions) => {
+  return {
+    req: opts.req,
+    res: opts.res,
+  };
+};
+
+type Context = Awaited<ReturnType<typeof createContext>>;
+
+export const t = initTRPC.context<Context>().create();
+
+const waitFor = async (ms: number) =>
+  new Promise((resolve) => setTimeout(resolve, ms));
+
+export const appRouter = t.router({
+  public: t.router({
+    slowQueryCached: t.procedure.query(async (opts) => {
+      await waitFor(5000); // wait for 5s
+
+      return {
+        lastUpdated: new Date().toJSON(),
+      };
+    }),
+  }),
+});
+
+export type AppRouter = typeof appRouter;
+
+const server = createHTTPServer({
+  router: appRouter,
+  createContext,
+  responseMeta(opts) {
+    const { paths, errors, type } = opts;
+    // assuming you have all your public routes with the keyword `public` in them
+    const allPublic = paths && paths.every((path) => path.includes('public'));
+    // checking that no procedures errored
+    const allOk = errors.length === 0;
+    // checking we're doing a query request
+    const isQuery = type === 'query';
+
+    if (allPublic && allOk && isQuery) {
+      // cache request for 1 day + revalidate once every second
+      const ONE_DAY_IN_SECONDS = 60 * 60 * 24;
+      return {
+        headers: new Headers([
+          [
+            'cache-control',
+            `s-maxage=1, stale-while-revalidate=${ONE_DAY_IN_SECONDS}`,
+          ],
+        ]),
+      };
+    }
+    return {};
+  },
+});
+
+server.listen(3000);
+```
+
+The `responseMeta` callback receives:
+
+| Field | Description |
+|---|---|
+| `paths` | Array of procedure paths included in this batch |
+| `errors` | Any errors thrown during the batch |
+| `type` | The procedure type: `'query'`, `'mutation'`, or `'subscription'` |
+| `ctx` | The request context |
+| `data` | The raw response data for each procedure |
+
+## CDN caching
+
+The `s-maxage` directive instructs shared caches (CDNs like Cloudflare, Vercel Edge Network, AWS CloudFront) to cache the response. `stale-while-revalidate` allows the CDN to serve a stale response while fetching a fresh one in the background — this keeps latency low while still refreshing content regularly.
+
+```
+s-maxage=1, stale-while-revalidate=86400
+```
+
+This directive means:
+- Serve fresh for **1 second** from shared caches
+- After that, serve stale and revalidate in the background for up to **1 day**
+- After 1 day, the cache entry is considered expired
+
+<Tip>
+  This works with any hosting provider that supports standard HTTP cache headers, including Vercel, Cloudflare Workers, and AWS CloudFront, with no additional configuration.
+</Tip>
+
+## Naming conventions for public routes
+
+The example above uses the string `'public'` in the procedure path as a signal that the route is safe to cache. You can adopt any convention that fits your router structure:
+
+```typescript
+export const appRouter = t.router({
+  public: t.router({
+    posts: t.procedure.query(() => getPosts()),
+    categories: t.procedure.query(() => getCategories()),
+  }),
+  private: t.router({
+    profile: protectedProcedure.query((opts) => getProfile(opts.ctx.user.id)),
+  }),
+});
+```
+
+The `responseMeta` check `paths.every((path) => path.includes('public'))` ensures that a mixed batch containing both public and private routes does not receive cache headers.
+
+## Client-side caching with TanStack Query
+
+When using `@trpc/react-query`, all queries are managed by TanStack Query, which provides in-memory client-side caching out of the box. Control the behavior with the standard TanStack Query options:
+
+```typescript
+// Cache data for 5 minutes, never consider it stale
+const { data } = trpc.public.posts.useQuery(undefined, {
+  staleTime: 5 * 60 * 1000,  // 5 minutes
+  gcTime: 10 * 60 * 1000,    // keep in cache for 10 minutes
+});
+```
+
+Client-side caching prevents redundant network requests within a session, while HTTP caching reduces load on your origin server across all users.
+
+<Note>
+  For Next.js-specific caching patterns using `createTRPCNext` and the Next.js adapter, see the [Next.js Pages Router documentation](/integrations/nextjs-pages-router).
+</Note>

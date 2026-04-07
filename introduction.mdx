@@ -1,0 +1,103 @@
+---
+title: "tRPC — End-to-End Typesafe APIs"
+description: "Build and consume fully typesafe APIs without schemas or code generation. Move fast and break nothing."
+---
+
+## Welcome to tRPC
+
+tRPC lets you build and consume fully typesafe APIs without schemas or code generation. By leveraging TypeScript's type inference directly, tRPC keeps your API contracts in sync between client and server at compile time — with zero runtime overhead.
+
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Get a working tRPC API running in minutes
+  </Card>
+  <Card title="Core Concepts" icon="lightbulb" href="/concepts">
+    Understand routers, procedures, and context
+  </Card>
+  <Card title="Server Guide" icon="server" href="/server/routers">
+    Build your backend with routers, procedures, and middleware
+  </Card>
+  <Card title="Client Guide" icon="code" href="/client/vanilla">
+    Consume your API with full type safety on any client
+  </Card>
+</CardGroup>
+
+## Why tRPC?
+
+Traditional REST APIs require you to manually keep client and server types in sync — often via code generation from OpenAPI specs or GraphQL schemas. tRPC eliminates this entirely: your TypeScript types **are** the contract.
+
+<CardGroup cols={2}>
+  <Card title="No code generation" icon="wand-magic-sparkles">
+    Types flow directly from server to client. No build step, no schema files, no generated code to maintain.
+  </Card>
+  <Card title="Full type safety" icon="shield-check">
+    Inputs, outputs, and errors are all typed end-to-end. Catch breaking changes at compile time, not runtime.
+  </Card>
+  <Card title="Zero dependencies" icon="feather">
+    The client has zero runtime dependencies and a tiny footprint. Works anywhere JavaScript runs.
+  </Card>
+  <Card title="Framework agnostic" icon="puzzle-piece">
+    Adapters for Express, Fastify, Next.js, AWS Lambda, Cloudflare Workers, and more.
+  </Card>
+</CardGroup>
+
+## How it works
+
+tRPC uses TypeScript's structural type system to share types between your server and client. You define procedures on the server, export the router type, and import that type on the client — no runtime code crosses the boundary.
+
+```typescript
+// server.ts — define your API
+const appRouter = router({
+  userById: publicProcedure
+    .input(z.string())
+    .query(async ({ input }) => {
+      return db.user.findUnique({ where: { id: input } });
+    }),
+});
+
+export type AppRouter = typeof appRouter;
+```
+
+```typescript
+// client.ts — consume with full type safety
+const user = await trpc.userById.query('user_123');
+//    ^? { id: string; name: string; email: string } | null
+```
+
+## Get started
+
+<Steps>
+  <Step title="Install packages">
+    Install `@trpc/server` on your backend and `@trpc/client` on your frontend.
+  </Step>
+  <Step title="Initialize tRPC">
+    Use `initTRPC.create()` to set up your tRPC instance with your context type.
+  </Step>
+  <Step title="Define your router">
+    Create procedures (queries, mutations, subscriptions) and compose them into a router.
+  </Step>
+  <Step title="Connect your client">
+    Create a typed client using your router's exported type — no imports from the server.
+  </Step>
+</Steps>
+
+<Note>
+  tRPC requires TypeScript ≥5.7.2 and `"strict": true` in your `tsconfig.json`.
+</Note>
+
+## Explore by use case
+
+<CardGroup cols={2}>
+  <Card title="React + TanStack Query" icon="react" href="/client/tanstack-react-query">
+    The recommended integration for React apps — hooks, mutations, and cache management out of the box.
+  </Card>
+  <Card title="Next.js" icon="n" href="/integrations/nextjs-app-router">
+    First-class support for both App Router and Pages Router.
+  </Card>
+  <Card title="Express / Fastify" icon="bolt" href="/adapters/express">
+    Mount tRPC as a middleware on your existing HTTP server.
+  </Card>
+  <Card title="Example apps" icon="github" href="/examples/example-apps">
+    Browse starter templates and real-world examples.
+  </Card>
+</CardGroup>

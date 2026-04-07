@@ -1,0 +1,155 @@
+---
+title: "Example Apps"
+description: "Official and community example applications demonstrating tRPC across different runtimes, frameworks, and deployment targets."
+---
+
+Browse the official examples to see tRPC in action. Each example is a runnable project you can clone or scaffold with a single command.
+
+## Node.js
+
+<CardGroup cols={2}>
+  <Card title="Minimal" href="https://github.com/trpc/trpc/tree/main/examples/minimal">
+    Hello world server and client. The simplest possible tRPC setup with a pure Node.js client and server.
+  </Card>
+  <Card title="Standalone Server" href="https://github.com/trpc/trpc/tree/main/examples/standalone-server">
+    Custom HTTP server with WebSocket support using the standalone adapter.
+  </Card>
+  <Card title="Content Types" href="https://github.com/trpc/trpc/tree/main/examples/minimal-content-types">
+    Binary, text, and JSON content type handling in a single router.
+  </Card>
+  <Card title="Lazy Loading" href="https://github.com/trpc/trpc/tree/main/examples/lazy-load">
+    Lazy-loading routes with dynamic imports to reduce startup time.
+  </Card>
+  <Card title="SOA" href="https://github.com/trpc/trpc/tree/main/examples/soa">
+    Service-oriented architecture with multiple tRPC services communicating with each other.
+  </Card>
+  <Card title="OpenAPI Codegen" href="https://github.com/trpc/trpc/tree/main/examples/openapi-codegen">
+    Generate a typed REST client from a tRPC router via the OpenAPI spec. Full end-to-end example.
+  </Card>
+</CardGroup>
+
+## React
+
+<CardGroup cols={2}>
+  <Card title="Minimal React" href="https://github.com/trpc/trpc/tree/main/examples/minimal-react">
+    Node.js server with a Vite React client in a monorepo. The starting point for custom React setups.
+  </Card>
+  <Card title="Express + React" href="https://github.com/trpc/trpc/tree/main/examples/express-server">
+    Express server with a React client using React Query. Classic full-stack setup.
+  </Card>
+</CardGroup>
+
+## Next.js
+
+<CardGroup cols={2}>
+  <Card title="Prisma Starter" href="https://github.com/trpc/examples-next-prisma-starter">
+    Full-stack Next.js starter with Prisma, E2E testing, ESLint, and Tailwind CSS. The most feature-complete official example.
+  </Card>
+  <Card title="Minimal Starter" href="https://github.com/trpc/trpc/tree/main/examples/next-minimal-starter">
+    Bare-bones Next.js + tRPC setup. Use this as a reference for the Pages Router integration.
+  </Card>
+  <Card title="TodoMVC" href="https://github.com/trpc/examples-next-prisma-todomvc">
+    TodoMVC with Static Site Generation (SSG) and Prisma.
+  </Card>
+  <Card title="WebSockets" href="https://github.com/trpc/examples-next-prisma-websockets-starter">
+    Prisma, WebSockets, NextAuth, and real-time subscriptions.
+  </Card>
+  <Card title="SSE Chat" href="https://github.com/trpc/trpc/tree/main/examples/next-sse-chat">
+    Streaming chat with Server-Sent Events and Drizzle ORM. Uses the App Router.
+  </Card>
+  <Card title="Big Router" href="https://github.com/trpc/trpc/tree/main/examples/next-big-router">
+    Large router with code generation. Demonstrates patterns for scaling to hundreds of procedures.
+  </Card>
+  <Card title="Edge Runtime" href="https://github.com/trpc/trpc/tree/main/examples/next-edge-runtime">
+    tRPC running on the Next.js Edge Runtime.
+  </Card>
+  <Card title="FormData" href="https://github.com/trpc/trpc/tree/main/examples/next-formdata">
+    Form handling with React Hook Form and Zod validation.
+  </Card>
+  <Card title="WebSocket Encoder" href="https://github.com/trpc/trpc/tree/main/examples/next-websockets-encoder">
+    WebSockets with MessagePack binary encoding.
+  </Card>
+</CardGroup>
+
+## Serverless
+
+<CardGroup cols={2}>
+  <Card title="Lambda + API Gateway" href="https://github.com/trpc/trpc/tree/main/examples/lambda-api-gateway">
+    AWS Lambda with API Gateway. Deploy tRPC as a serverless function.
+  </Card>
+  <Card title="Lambda Streaming" href="https://github.com/trpc/trpc/tree/main/examples/lambda-api-gateway-streaming">
+    AWS Lambda + API Gateway with streaming responses.
+  </Card>
+  <Card title="Lambda Function URLs" href="https://github.com/trpc/trpc/tree/main/examples/lambda-url">
+    AWS Lambda with Function URLs — no API Gateway required.
+  </Card>
+  <Card title="Cloudflare Workers" href="https://github.com/trpc/trpc/tree/main/examples/cloudflare-workers">
+    tRPC running on Cloudflare Workers using the fetch adapter.
+  </Card>
+  <Card title="Vercel Edge Runtime" href="https://github.com/trpc/trpc/tree/main/examples/vercel-edge-runtime">
+    tRPC on the Vercel Edge Runtime.
+  </Card>
+  <Card title="Deno Deploy" href="https://github.com/trpc/trpc/tree/main/examples/deno-deploy">
+    tRPC client on Deno Deploy.
+  </Card>
+</CardGroup>
+
+## Other ecosystems
+
+<CardGroup cols={2}>
+  <Card title="Express" href="https://github.com/trpc/trpc/tree/main/examples/express-minimal">
+    Minimal Express + tRPC setup using the Express adapter.
+  </Card>
+  <Card title="Fastify" href="https://github.com/trpc/trpc/tree/main/examples/fastify-server">
+    Fastify with WebSocket support using the Fastify adapter.
+  </Card>
+  <Card title="Bun" href="https://github.com/trpc/trpc/tree/main/examples/bun">
+    tRPC server and client running on Bun.
+  </Card>
+  <Card title="Nuxt 3" href="https://github.com/trpc/trpc/tree/main/examples/nuxt">
+    Nuxt 3 integration via the trpc-nuxt community package.
+  </Card>
+</CardGroup>
+
+## Running an example
+
+Each example can be cloned from GitHub directly. To scaffold from a template:
+
+<Tabs>
+  <Tab title="npm">
+    ```bash
+    npx create-next-app --example https://github.com/trpc/trpc/tree/main/examples/next-minimal-starter my-app
+    ```
+  </Tab>
+  <Tab title="yarn">
+    ```bash
+    yarn create next-app --example https://github.com/trpc/trpc/tree/main/examples/next-minimal-starter my-app
+    ```
+  </Tab>
+  <Tab title="pnpm">
+    ```bash
+    pnpm create next-app --example https://github.com/trpc/trpc/tree/main/examples/next-minimal-starter my-app
+    ```
+  </Tab>
+</Tabs>
+
+Or clone the full monorepo and run a specific example directly:
+
+```bash
+git clone https://github.com/trpc/trpc.git
+cd trpc/examples/next-minimal-starter
+pnpm install
+pnpm dev
+```
+
+## Community examples
+
+<Note>
+  Community examples are maintained by their respective authors and may not be updated for the latest tRPC version. Check each project's README for version compatibility.
+</Note>
+
+| Example | Description | Links |
+|---------|-------------|-------|
+| **create-t3-turbo** | T3 Stack with Expo and Turborepo | [Source](https://github.com/t3-oss/create-t3-turbo) |
+| **SvelteKit + Prisma** | SvelteKit integration with Prisma | [Source](https://github.com/icflorescu/trpc-sveltekit-example) |
+| **Separate BE/FE** | Separate backend and frontend repositories | [Backend](https://github.com/mkosir/trpc-api-boilerplate) · [Frontend](https://github.com/mkosir/trpc-fe-boilerplate-vite) |

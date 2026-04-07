@@ -1,0 +1,149 @@
+---
+title: "Error Formatting"
+description: "Customize the error shape returned to clients and add fields like Zod validation details or stack traces."
+---
+
+tRPC lets you customize the shape of errors returned to the client. The custom shape is fully inferred through the type system, so client code gets accurate types for any extra fields you add.
+
+## The default error shape
+
+Without any customization, tRPC returns the following structure:
+
+```typescript
+type DefaultErrorData = {
+  code: TRPC_ERROR_CODE_KEY;
+  httpStatus: number;
+  /**
+   * Path to the procedure that threw the error
+   */
+  path?: string;
+  /**
+   * Stack trace of the error (only in development)
+   */
+  stack?: string;
+};
+
+interface DefaultErrorShape {
+  message: string;
+  code: TRPC_ERROR_CODE_NUMBER;
+  data: DefaultErrorData;
+}
+```
+
+The `stack` field is only populated in development (`NODE_ENV !== 'production'`).
+
+## The errorFormatter option
+
+Pass an `errorFormatter` function to `initTRPC.create()` to extend or reshape the error object. It receives all context about the error and must return the new shape:
+
+```typescript
+interface ErrorFormatterOpts {
+  error: TRPCError;
+  type: 'query' | 'mutation' | 'subscription' | 'unknown';
+  path: string | undefined;
+  input: unknown;
+  ctx: unknown;
+  shape: { message: string; code: number; data: unknown };
+}
+```
+
+The `shape` parameter is the default error shape that tRPC would have sent. Spread it in your return value to keep the standard fields and add your own.
+
+## Adding Zod validation errors
+
+A common pattern is to extract Zod's structured validation errors and attach them as a typed field on `data`:
+
+```typescript server.ts
+import { initTRPC } from '@trpc/server';
+import { ZodError } from 'zod';
+
+export const t = initTRPC.create({
+  errorFormatter(opts) {
+    const { shape, error } = opts;
+    return {
+      ...shape,
+      data: {
+        ...shape.data,
+        zodError:
+          error.code === 'BAD_REQUEST' && error.cause instanceof ZodError
+            ? error.cause.flatten()
+            : null,
+      },
+    };
+  },
+});
+```
+
+`ZodError.flatten()` returns a structured object with `fieldErrors` and `formErrors` — much easier to display in a UI than a raw error message.
+
+## Consuming the custom shape on the client
+
+Because `errorFormatter` is part of the router type, `mutation.error.data.zodError` is fully typed in client code:
+
+```typescript components/MyComponent.tsx
+import { useEffect } from 'react';
+import { trpc } from '../utils/trpc';
+
+export function MyComponent() {
+  const mutation = trpc.addPost.useMutation();
+
+  useEffect(() => {
+    mutation.mutate({ title: 'example' });
+  }, []);
+
+  if (mutation.error?.data?.zodError) {
+    // zodError will be inferred
+    return (
+      <pre>Error: {JSON.stringify(mutation.error.data.zodError, null, 2)}</pre>
+    );
+  }
+  return <>[...]</>;
+}
+```
+
+## Adding stack traces in development
+
+You can conditionally include extra debugging information based on the environment:
+
+```typescript server.ts
+import { initTRPC } from '@trpc/server';
+import { ZodError } from 'zod';
+
+export const t = initTRPC.create({
+  errorFormatter(opts) {
+    const { shape, error } = opts;
+    return {
+      ...shape,
+      data: {
+        ...shape.data,
+        zodError:
+          error.code === 'BAD_REQUEST' && error.cause instanceof ZodError
+            ? error.cause.flatten()
+            : null,
+        // Only expose stack traces in development
+        stack: process.env.NODE_ENV === 'development' ? error.stack : undefined,
+      },
+    };
+  },
+});
+```
+
+<Warning>
+  Never expose stack traces in production. They can reveal internal file paths, dependency versions, and implementation details that aid attackers.
+</Warning>
+
+## Inferring the error type
+
+Use `inferRouterError` to get the fully typed error shape when working with the router type outside of React hooks:
+
+```typescript
+import type { inferRouterError } from '@trpc/server';
+import type { AppRouter } from './server';
+
+type AppError = inferRouterError<AppRouter>;
+// AppError.data.zodError is typed correctly
+```
+
+<Note>
+  tRPC error formatting is compliant with [JSON-RPC 2.0](https://www.jsonrpc.org/specification). The numeric `code` field on `DefaultErrorShape` maps to JSON-RPC error codes.
+</Note>

@@ -1,0 +1,64 @@
+---
+title: "Adapters overview"
+description: "Adapters are the bridge between your tRPC router and an HTTP framework or runtime. Choose the one that fits your deployment target."
+---
+
+tRPC is not an HTTP server on its own. To serve your router over the network, you need an **adapter** — a thin layer that translates between tRPC's internal request/response model and the conventions of a specific framework or runtime.
+
+All adapters share the same core conventions:
+
+- **`router`** — your `AppRouter` instance
+- **`createContext`** — a function called on every request to produce per-request context
+- **`onError`** — an optional global error handler for logging or monitoring
+
+Swapping adapters later is straightforward because your router and business logic remain unchanged.
+
+## Available adapters
+
+<CardGroup cols={2}>
+  <Card title="Express" icon="server" href="/adapters/express">
+    Mount tRPC as Express middleware. Best for existing Express APIs or when you need rich middleware ecosystems.
+  </Card>
+  <Card title="Fastify" icon="bolt" href="/adapters/fastify">
+    Register tRPC as a Fastify plugin. Includes built-in WebSocket support via `@fastify/websocket`.
+  </Card>
+  <Card title="Next.js" icon="globe" href="/adapters/nextjs">
+    Serve tRPC from Next.js — both Pages Router API routes and App Router route handlers.
+  </Card>
+  <Card title="Fetch / Edge" icon="cloud" href="/adapters/fetch">
+    Use the Fetch API adapter for Cloudflare Workers, Deno Deploy, Vercel Edge, and any WinterCG-compatible runtime.
+  </Card>
+  <Card title="AWS Lambda" icon="triangle-right" href="/adapters/aws-lambda">
+    Deploy tRPC on AWS Lambda behind API Gateway (v1 or v2) or a Lambda Function URL, with optional response streaming.
+  </Card>
+  <Card title="Standalone" icon="circle-play" href="/adapters/standalone">
+    Run a plain Node.js HTTP server with zero dependencies beyond `@trpc/server`. The simplest way to get started.
+  </Card>
+</CardGroup>
+
+## Choosing an adapter
+
+| Scenario | Recommended adapter |
+|---|---|
+| Starting a new project or local dev | [Standalone](/adapters/standalone) |
+| Existing Express API | [Express](/adapters/express) |
+| Existing Fastify API | [Fastify](/adapters/fastify) |
+| Full-stack Next.js app | [Next.js](/adapters/nextjs) |
+| Cloudflare Workers, Deno, Vercel Edge | [Fetch](/adapters/fetch) |
+| AWS Lambda + API Gateway | [AWS Lambda](/adapters/aws-lambda) |
+
+<Tip>
+For local development or simple serverful deployments, the [Standalone adapter](/adapters/standalone) is the fastest way to get up and running. Migrating to another adapter later requires only changing your server entry-point — the router stays the same.
+</Tip>
+
+## Common adapter options
+
+Every adapter passes its options through to the core tRPC request handler. The following options are available across all adapters:
+
+| Option | Type | Description |
+|---|---|---|
+| `router` | `AnyRouter` | Your tRPC app router. |
+| `createContext` | `(opts) => Context \| Promise<Context>` | Called on each request to produce the request context. Receives framework-specific request/response objects. |
+| `onError` | `(opts: { error, path, input, ctx, req }) => void` | Called whenever a procedure throws. Use for logging or error tracking. |
+| `responseMeta` | `(opts) => ResponseMeta` | Customize response headers and status codes globally. |
+| `maxBodySize` | `number` | Maximum allowed request body size in bytes (Node.js adapters only). |

@@ -1,0 +1,347 @@
+---
+title: "Subscriptions"
+description: "Push real-time updates to clients using async generator subscriptions over SSE or WebSockets."
+---
+
+Subscriptions are real-time event streams between the client and the server. The client establishes a persistent connection and the server pushes data as it becomes available. Use subscriptions when you need live updates — chat messages, notifications, live dashboards, etc.
+
+tRPC subscriptions are implemented as **async generator functions**. The server `yield`s values to the client, and the client automatically reconnects if the connection drops.
+
+## Transport: WebSockets or SSE?
+
+tRPC subscriptions work over two transports:
+
+<CardGroup cols={2}>
+  <Card title="Server-Sent Events (SSE)" icon="signal">
+    Easier to set up. No separate WebSocket server required. Recommended for most use cases.
+    Uses `httpSubscriptionLink` on the client.
+  </Card>
+  <Card title="WebSockets" icon="plug">
+    Bidirectional. Required if you need the client to send messages on the same connection.
+    Uses the `wsLink` on the client.
+  </Card>
+</CardGroup>
+
+<Tip>
+If you are unsure which transport to use, start with SSE. It requires less infrastructure and is sufficient for the majority of real-time use cases.
+</Tip>
+
+## Basic subscription
+
+A subscription procedure uses `.subscription()` instead of `.query()` or `.mutation()`. The resolver is an async generator that `yield`s values.
+
+```typescript server.ts
+import EventEmitter, { on } from 'node:events';
+import { initTRPC } from '@trpc/server';
+
+const t = initTRPC.create();
+
+type Post = { id: string; title: string };
+const ee = new EventEmitter();
+
+export const appRouter = t.router({
+  onPostAdd: t.procedure.subscription(async function* (opts) {
+    // listen for new events
+    for await (const [data] of on(ee, 'add', {
+      // Passing the AbortSignal from the request automatically cancels
+      // the event emitter when the request is aborted
+      signal: opts.signal,
+    })) {
+      const post = data as Post;
+      yield post;
+    }
+  }),
+});
+```
+
+When the client unsubscribes or disconnects, `opts.signal` is aborted, which stops the `for await` loop.
+
+## Automatic reconnection with `tracked()` (recommended)
+
+Wrapping yielded values with `tracked(id, data)` enables automatic client reconnection. When the client reconnects, it sends back the last event ID it received, and the server can resume from that point.
+
+```typescript
+import EventEmitter, { on } from 'node:events';
+import { initTRPC, tracked } from '@trpc/server';
+import { z } from 'zod';
+
+class IterableEventEmitter extends EventEmitter {
+  toIterable(eventName: string, opts?: { signal?: AbortSignal }) {
+    return on(this, eventName, opts);
+  }
+}
+
+type Post = { id: string; title: string };
+
+const t = initTRPC.create();
+const publicProcedure = t.procedure;
+const router = t.router;
+
+const ee = new IterableEventEmitter();
+
+export const subRouter = router({
+  onPostAdd: publicProcedure
+    .input(
+      z
+        .object({
+          // lastEventId is the last event id that the client has received.
+          // On the first call, it will be whatever was passed in the initial setup.
+          // If the client reconnects, it will be the last event id that the client received.
+          lastEventId: z.string().nullish(),
+        })
+        .optional(),
+    )
+    .subscription(async function* (opts) {
+      // Subscribe to the ee first so we don't miss new events while fetching history
+      const iterable = ee.toIterable('add', {
+        signal: opts.signal,
+      });
+
+      if (opts.input?.lastEventId) {
+        // Fetch and yield historical events since lastEventId
+        // const items = await db.post.findMany({ ... })
+        // for (const item of items) {
+        //   yield tracked(item.id, item);
+        // }
+      }
+
+      // Listen for new events from the iterable set up above
+      for await (const [data] of iterable) {
+        const post = data as Post;
+        // tracking the post id ensures the client can reconnect at any time
+        // and get the latest events since this id
+        yield tracked(post.id, post);
+      }
+    }),
+});
+```
+
+<Note>
+Set up the event listener **before** fetching historical events from your database. This prevents newly emitted events from being missed while you are yielding the initial batch.
+</Note>
+
+## Polling in a loop
+
+For data sources that don't emit events (e.g., a database you must poll), use a `while` loop with a sleep:
+
+```typescript server.ts
+import { tracked } from '@trpc/server';
+import { z } from 'zod';
+import { publicProcedure, router } from './trpc';
+
+type Post = { id: string; title: string; createdAt: Date };
+
+export const subRouter = router({
+  onPostAdd: publicProcedure
+    .input(
+      z.object({
+        // lastEventId is the last event id that the client has received.
+        // On the first call, it will be whatever was passed in the initial setup.
+        // If the client reconnects, it will be the last event id that the client received.
+        // The id is the createdAt of the post.
+        lastEventId: z.coerce.date().nullish(),
+      }),
+    )
+    .subscription(async function* (opts) {
+      // `opts.signal` is an AbortSignal that is aborted when the client disconnects.
+      let lastEventId = opts.input?.lastEventId ?? null;
+
+      while (!opts.signal!.aborted) {
+        const posts = await db.post.findMany({
+          where: lastEventId
+            ? { createdAt: { gt: lastEventId } }
+            : undefined,
+          orderBy: { createdAt: 'asc' },
+        });
+
+        for (const post of posts) {
+          // `tracked` sends an `id` with each event so the client can resume
+          // from the last received event upon reconnection.
+          yield tracked(post.createdAt.toJSON(), post);
+          lastEventId = post.createdAt;
+        }
+
+        // Wait before polling again to avoid hammering the database.
+        await sleep(1_000);
+      }
+    }),
+});
+```
+
+## Stopping a subscription from the server
+
+Return from the generator function to end the subscription. The client will receive a disconnect and stop retrying.
+
+```typescript
+import { initTRPC } from '@trpc/server';
+import { z } from 'zod';
+
+const t = initTRPC.create();
+const publicProcedure = t.procedure;
+const router = t.router;
+
+export const subRouter = router({
+  onPostAdd: publicProcedure
+    .input(
+      z.object({
+        lastEventId: z.coerce.number().min(0).optional(),
+      }),
+    )
+    .subscription(async function* (opts) {
+      let index = opts.input.lastEventId ?? 0;
+      while (!opts.signal!.aborted) {
+        const idx = index++;
+        if (idx > 100) {
+          // This stops the subscription and disconnects the client
+          return;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+    }),
+});
+```
+
+## Cleanup of side effects
+
+Use `try...finally` to clean up resources when a subscription ends for any reason (client disconnect, server stop, or explicit `return`):
+
+```typescript
+import EventEmitter, { on } from 'events';
+import { initTRPC } from '@trpc/server';
+
+type Post = { id: string; title: string };
+
+const t = initTRPC.create();
+const publicProcedure = t.procedure;
+const router = t.router;
+const ee = new EventEmitter();
+
+export const subRouter = router({
+  onPostAdd: publicProcedure.subscription(async function* (opts) {
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    try {
+      for await (const [data] of on(ee, 'add', { signal: opts.signal })) {
+        timeout = setTimeout(() => console.log('Pretend like this is useful'));
+        const post = data as Post;
+        yield post;
+      }
+    } finally {
+      if (timeout) clearTimeout(timeout);
+    }
+  }),
+});
+```
+
+## Error handling in subscriptions
+
+Throwing an error in a generator function propagates to `onError()` on the backend.
+
+- **5xx errors**: The client automatically attempts to reconnect using the last tracked event ID.
+- **Other errors**: The subscription is cancelled and the error is passed to the client's `onError` callback.
+
+## Output validation
+
+Since subscriptions yield values over time (as an async iterator), output validation works differently from query/mutation output validation. You need a helper that wraps the async iterator.
+
+<Steps>
+  <Step title="Create a zAsyncIterable helper">
+    ```typescript zAsyncIterable.ts
+    import type { TrackedEnvelope } from '@trpc/server';
+    import { isTrackedEnvelope, tracked } from '@trpc/server';
+    import { z } from 'zod';
+
+    function isAsyncIterable<TValue, TReturn = unknown>(
+      value: unknown,
+    ): value is AsyncIterable<TValue, TReturn> {
+      return !!value && typeof value === 'object' && Symbol.asyncIterator in value;
+    }
+
+    const trackedEnvelopeSchema =
+      z.custom<TrackedEnvelope<unknown>>(isTrackedEnvelope);
+
+    export function zAsyncIterable<
+      TYieldIn,
+      TYieldOut,
+      TReturnIn = void,
+      TReturnOut = void,
+      Tracked extends boolean = false,
+    >(opts: {
+      yield: z.ZodType<TYieldOut, TYieldIn>;
+      return?: z.ZodType<TReturnOut, TReturnIn>;
+      tracked?: Tracked;
+    }) {
+      return z
+        .custom<
+          AsyncIterable<
+            Tracked extends true ? TrackedEnvelope<TYieldIn> : TYieldIn,
+            TReturnIn
+          >
+        >((val) => isAsyncIterable(val))
+        .transform(async function* (iter) {
+          const iterator = iter[Symbol.asyncIterator]();
+          try {
+            let next;
+            while ((next = await iterator.next()) && !next.done) {
+              if (opts.tracked) {
+                const [id, data] = trackedEnvelopeSchema.parse(next.value);
+                yield tracked(id, await opts.yield.parseAsync(data));
+                continue;
+              }
+              yield opts.yield.parseAsync(next.value);
+            }
+            if (opts.return) {
+              return await opts.return.parseAsync(next.value);
+            }
+            return;
+          } finally {
+            await iterator.return?.();
+          }
+        });
+    }
+    ```
+  </Step>
+  <Step title="Use it in a subscription procedure">
+    ```typescript _app.ts
+    import { tracked } from '@trpc/server';
+    import { z } from 'zod';
+    import { publicProcedure, router } from './trpc';
+    import { zAsyncIterable } from './zAsyncIterable';
+
+    export const appRouter = router({
+      mySubscription: publicProcedure
+        .input(
+          z.object({
+            lastEventId: z.coerce.number().min(0).optional(),
+          }),
+        )
+        .output(
+          zAsyncIterable({
+            yield: z.object({
+              count: z.number(),
+            }),
+            tracked: true,
+          }),
+        )
+        .subscription(async function* (opts) {
+          let index = opts.input.lastEventId ?? 0;
+          while (true) {
+            index++;
+            yield tracked(String(index), {
+              count: index,
+            });
+
+            await new Promise((resolve) => setTimeout(resolve, 1000));
+          }
+        }),
+    });
+    ```
+  </Step>
+</Steps>
+
+## Reference examples
+
+| Type | Description | Link |
+|------|-------------|------|
+| SSE | Full-stack SSE chat app | [github.com/trpc/examples-next-sse-chat](https://github.com/trpc/examples-next-sse-chat) |
+| WebSockets | Full-stack WebSockets starter | [github.com/trpc/examples-next-prisma-starter-websockets](https://github.com/trpc/examples-next-prisma-starter-websockets) |
+| WebSockets | Bare-minimum Node.js example | [/examples/standalone-server](https://github.com/trpc/trpc/tree/main/examples/standalone-server) |

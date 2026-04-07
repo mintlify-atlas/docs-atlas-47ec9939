@@ -1,0 +1,120 @@
+---
+title: "Next.js adapter"
+description: "Serve tRPC from Next.js using either the Pages Router API handler or the App Router fetch-based route handler."
+---
+
+tRPC provides first-class support for Next.js. Which adapter you use depends on whether your project uses the **Pages Router** or the **App Router**.
+
+<Note>
+This page covers the adapter-level setup. For a complete guide to using tRPC with Next.js — including client setup, React Query integration, and server components — see the [Next.js App Router integration guide](/integrations/nextjs-app-router).
+</Note>
+
+## Pages Router
+
+For the Pages Router, use `createNextApiHandler()` from `@trpc/server/adapters/next`. Create a catch-all API route at `pages/api/trpc/[trpc].ts`:
+
+```ts title="pages/api/trpc/[trpc].ts"
+import { createNextApiHandler } from '@trpc/server/adapters/next';
+import { createContext } from '../../../server/trpc/context';
+import { appRouter } from '../../../server/trpc/router/_app';
+
+export default createNextApiHandler({
+  router: appRouter,
+  createContext,
+});
+```
+
+The `createContext` function receives `CreateNextContextOptions`, which exposes the Next.js `req` and `res` objects:
+
+```ts title="server/trpc/context.ts"
+import type { CreateNextContextOptions } from '@trpc/server/adapters/next';
+
+export async function createContext(opts: CreateNextContextOptions) {
+  return {
+    // add session, database, etc.
+  };
+}
+```
+
+### CORS and advanced usage
+
+`createNextApiHandler` returns a standard Next.js API handler (`(req, res) => void`). You can wrap it to intercept the request before tRPC processes it — for example, to add CORS headers:
+
+```ts title="pages/api/trpc/[trpc].ts"
+import type { NextApiRequest, NextApiResponse } from 'next';
+import { createNextApiHandler } from '@trpc/server/adapters/next';
+import { createContext } from '../../../server/trpc/context';
+import { appRouter } from '../../../server/trpc/router/_app';
+
+// Create the handler without exporting it yet
+const nextApiHandler = createNextApiHandler({
+  router: appRouter,
+  createContext,
+});
+
+export default async function handler(
+  req: NextApiRequest,
+  res: NextApiResponse,
+) {
+  // Enable CORS
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Request-Method', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'OPTIONS, GET');
+  res.setHeader('Access-Control-Allow-Headers', '*');
+
+  if (req.method === 'OPTIONS') {
+    res.writeHead(200);
+    return res.end();
+  }
+
+  return nextApiHandler(req, res);
+}
+```
+
+## App Router
+
+The App Router uses standard Web `Request` and `Response` objects, so tRPC's [Fetch adapter](/adapters/fetch) is the correct choice. Create a catch-all route handler at `app/api/trpc/[trpc]/route.ts`:
+
+```ts title="app/api/trpc/[trpc]/route.ts"
+import { fetchRequestHandler } from '@trpc/server/adapters/fetch';
+import { createTRPCContext } from '../../trpc/init';
+import { appRouter } from '../../trpc/routers/_app';
+
+const handler = (req: Request) =>
+  fetchRequestHandler({
+    endpoint: '/api/trpc',
+    req,
+    router: appRouter,
+    createContext: createTRPCContext,
+  });
+
+export { handler as GET, handler as POST };
+```
+
+The `createContext` function for the fetch adapter receives a `FetchCreateContextFnOptions` object with a `req: Request` and `resHeaders: Headers`:
+
+```ts title="app/api/trpc/init.ts"
+import type { FetchCreateContextFnOptions } from '@trpc/server/adapters/fetch';
+
+export function createTRPCContext(opts: FetchCreateContextFnOptions) {
+  return {
+    // add session, headers, etc.
+  };
+}
+```
+
+<Tip>
+The `endpoint` value in `fetchRequestHandler` must match the URL prefix of the route file. For a file at `app/api/trpc/[trpc]/route.ts`, the endpoint is `'/api/trpc'`.
+</Tip>
+
+## Choosing the right approach
+
+| Router | Adapter | Import path |
+|---|---|---|
+| Pages Router | `createNextApiHandler` | `@trpc/server/adapters/next` |
+| App Router | `fetchRequestHandler` | `@trpc/server/adapters/fetch` |
+
+## Further reading
+
+- [Fetch adapter reference](/adapters/fetch) — complete documentation for `fetchRequestHandler`
+- [Next.js App Router integration guide](/integrations/nextjs-app-router) — full-stack setup including the tRPC client

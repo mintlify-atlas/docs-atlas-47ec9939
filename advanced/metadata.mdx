@@ -1,0 +1,150 @@
+---
+title: "Metadata"
+description: "Attach typed, per-procedure metadata that middleware can read to drive cross-cutting behavior."
+---
+
+Procedure metadata lets you attach arbitrary typed data to a procedure definition. That data is available inside every middleware on the call stack via `opts.meta`. This is useful for expressing cross-cutting concerns — like authentication requirements, rate limit tiers, or OpenAPI tags — declaratively at the procedure level rather than buried inside middleware logic.
+
+## Define a metadata type
+
+Pass your metadata interface to `.meta<TMeta>()` in the `initTRPC` chain:
+
+```typescript
+import { initTRPC } from '@trpc/server';
+
+type Context = { user: { name: string } | null };
+
+interface Meta {
+  authRequired: boolean;
+}
+
+export const t = initTRPC.context<Context>().meta<Meta>().create();
+
+export const appRouter = t.router({
+  // [...]
+});
+```
+
+## Read metadata in middleware
+
+Middleware receives `opts.meta` typed as `TMeta | undefined`. Use it to branch on the procedure's declared requirements:
+
+```typescript server.ts
+import { initTRPC, TRPCError } from '@trpc/server';
+
+type Context = { user: { name: string } | null };
+
+interface Meta {
+  authRequired: boolean;
+}
+
+export const t = initTRPC.context<Context>().meta<Meta>().create();
+
+export const authedProcedure = t.procedure.use(async (opts) => {
+  const { meta, next, ctx } = opts;
+  // only check authorization if enabled
+  if (meta?.authRequired && !ctx.user) {
+    throw new TRPCError({ code: 'UNAUTHORIZED' });
+  }
+  return next();
+});
+
+export const appRouter = t.router({
+  hello: authedProcedure.meta({ authRequired: false }).query(() => {
+    return {
+      greeting: 'hello world',
+    };
+  }),
+  protectedHello: authedProcedure.meta({ authRequired: true }).query(() => {
+    return {
+      greeting: 'hello-world',
+    };
+  }),
+});
+```
+
+`hello` is publicly accessible. `protectedHello` requires a signed-in user. Both share the same middleware — the behavior is configured through metadata, not by duplicating logic.
+
+## Default metadata and shallow merging
+
+Set a default value for your metadata type so procedures that don't call `.meta()` still have a sensible baseline. When you chain `.meta()` on top of a base procedure that already has metadata, the values are **shallow merged**:
+
+```typescript
+import { initTRPC } from '@trpc/server';
+
+type Context = { user: { name: string } | null };
+
+interface Meta {
+  authRequired?: boolean;
+  role?: 'user' | 'admin'
+}
+
+export const t = initTRPC
+  .context<Context>()
+  .meta<Meta>()
+  .create({
+    // Set a default value
+    defaultMeta: { authRequired: false }
+  });
+
+const authMiddleware = t.middleware((opts) => opts.next());
+
+const publicProcedure = t.procedure;
+// ^ Default Meta: { authRequired: false }
+
+const authProcedure = publicProcedure
+  .use(authMiddleware)
+  .meta({
+    authRequired: true,
+    role: 'user'
+  });
+// ^ Meta: { authRequired: true, role: 'user' }
+
+const adminProcedure = authProcedure
+  .meta({
+    role: 'admin'
+  });
+// ^ Meta: { authRequired: true, role: 'admin' }
+```
+
+`adminProcedure` inherits `authRequired: true` from `authProcedure` and overrides only `role`. Unspecified fields are carried forward from the previous layer.
+
+## Example: rate limit tiers
+
+```typescript server.ts
+import { initTRPC, TRPCError } from '@trpc/server';
+
+interface Meta {
+  rateLimit?: {
+    tier: 'free' | 'pro' | 'unlimited';
+    maxRpm: number;
+  };
+}
+
+type Context = { user: { id: string; plan: 'free' | 'pro' } | null };
+
+export const t = initTRPC.context<Context>().meta<Meta>().create({
+  defaultMeta: { rateLimit: { tier: 'free', maxRpm: 60 } },
+});
+
+export const rateLimitedProcedure = t.procedure.use(async (opts) => {
+  const { meta, ctx } = opts;
+  const limit = meta?.rateLimit?.maxRpm ?? 60;
+  // check your rate limit store here using ctx.user?.id and limit
+  return opts.next();
+});
+
+export const appRouter = t.router({
+  publicSearch: rateLimitedProcedure
+    .meta({ rateLimit: { tier: 'free', maxRpm: 30 } })
+    .query(() => ({ results: [] })),
+
+  proSearch: rateLimitedProcedure
+    .meta({ rateLimit: { tier: 'pro', maxRpm: 600 } })
+    .query(() => ({ results: [] })),
+});
+```
+
+<Tip>
+  Metadata pairs well with [`trpc-openapi`](https://github.com/jlalmes/trpc-openapi) for attaching OpenAPI tags, operation IDs, and descriptions to procedures when exposing REST-compatible endpoints.
+</Tip>
